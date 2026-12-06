@@ -38,6 +38,7 @@
   "No conversations": "لا توجد محادثات",
   "No matching conversations": "لا توجد محادثات مطابقة",
   "No messages yet": "لا توجد رسائل بعد",
+  "Original message unavailable": "الرسالة الأصلية غير متاحة",
   "Password": "كلمة المرور",
   "Quit": "إنهاء",
   "Quit Visk": "إنهاء Visk",
@@ -51,5 +52,6 @@
   "Toggle timestamps": "إظهار أوقات الرسائل أو إخفاؤها",
   "Unknown conversation": "محادثة مجهولة",
   "Unread": "غير مقروءة",
-  "View full image": "عرض الصورة كاملة"
+  "View full image": "عرض الصورة كاملة",
+  "You": "أنت"
 }

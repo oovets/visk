@@ -60,6 +60,14 @@ QJsonObject tapback(const QString &id, QJsonValue type, const QString &actor, qi
     return message;
 }
 
+QJsonObject replyMessage(const QString &id, const QString &text, const QString &original, qint64 time) {
+    auto message = BlueBubblesFixture::message(id, text, time);
+    message.insert("chatGuid", BlueBubblesFixture::chatId);
+    message.insert("threadOriginatorGuid", original);
+    message.insert("threadOriginatorPart", "0:0:5");
+    return message;
+}
+
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
@@ -67,6 +75,15 @@ bool write(const QString &path, const QByteArray &contents) {
 
 QVariantMap chatRow(const Backend &backend, const QString &id) {
     for (const auto &value : backend.chats()) {
+        const auto row = value.toMap();
+        if (row.value("id").toString() == id)
+            return row;
+    }
+    return {};
+}
+
+QVariantMap messageRow(const Backend &backend, const QString &id) {
+    for (const auto &value : backend.messages()) {
         const auto row = value.toMap();
         if (row.value("id").toString() == id)
             return row;
@@ -82,11 +99,11 @@ int lines(const QString &path) {
 // The window's item with this objectName. What a Repeater, ListView or Loader
 // makes isn't a QObject child of the window, so findChild never finds it; walk
 // the items instead. Popups aren't items: find those with findChild.
-QQuickItem *item(QQuickItem *from, const QString &name) {
+QQuickItem *item(QQuickItem *from, const QString &name, bool onlyVisible = false) {
     for (auto *child : from->childItems()) {
-        if (child->objectName() == name)
+        if (child->objectName() == name && (!onlyVisible || child->isVisible()))
             return child;
-        if (auto *found = item(child, name))
+        if (auto *found = item(child, name, onlyVisible))
             return found;
     }
     return nullptr;
@@ -382,6 +399,77 @@ private slots:
         server.publish(custom);
         QTRY_COMPARE(counts(), (QHash<QString, int>{{"❤️", 1}, {"😂", 1}, {"🫶", 1}}));
         QCOMPARE(backend.messages().size(), 1);
+    }
+
+    void backendShowsInlineRepliesFromHistoryAndLiveEvents() {
+        BlueBubblesFixture server;
+        auto original = BlueBubblesFixture::message("original", "Lunch at noon?", 1700000010100LL);
+        original.insert("handle", QJsonObject{{"displayName", "Nora"}});
+        server.history[BlueBubblesFixture::chatId] = {
+            replyMessage("history-reply", "Sounds good", "original", 1700000010200LL), original,
+        };
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && server.canPublish() && backend.chats().size() == 1);
+        backend.openChat(BlueBubblesFixture::chatId);
+
+        const auto quote = [&backend](const QString &id) { return messageRow(backend, id).value("reply").toMap(); };
+        QTRY_COMPARE(quote("history-reply").value("text").toString(), QString("Lunch at noon?"));
+        QCOMPARE(quote("history-reply").value("sender").toString(), QString("Nora"));
+        QCOMPARE(messageRow(backend, "history-reply").value("text").toString(), QString("Sounds good"));
+        QVERIFY(quote("original").isEmpty());
+
+        server.publish(replyMessage("live-reply", "See you there", "live-parent", 1700000010400LL));
+        QTRY_VERIFY(!quote("live-reply").value("text").toString().isEmpty());
+        QCOMPARE(quote("live-reply").value("sender").toString(), QString());
+        auto liveParent = BlueBubblesFixture::message("live-parent", "At the east entrance", 1700000010300LL);
+        liveParent.insert("chatGuid", BlueBubblesFixture::chatId);
+        server.publish(liveParent);
+        QTRY_COMPARE(quote("live-reply").value("text").toString(), QString("At the east entrance"));
+        liveParent.insert("text", "At the west entrance");
+        server.publish(liveParent, "updated-message");
+        QTRY_COMPARE(quote("live-reply").value("text").toString(), QString("At the west entrance"));
+        QCOMPARE(server.lookupRequests.value("original"), 0);
+    }
+
+    void backendLooksUpOlderReplyOriginalsWithinTheSelectedChat() {
+        BlueBubblesFixture server;
+        const QString chat = BlueBubblesFixture::chatId;
+        const auto older = BlueBubblesFixture::message("older", "A message outside this history page", 1700000005000LL);
+        const auto unrelated = BlueBubblesFixture::message("unrelated", "Private to another chat", 1700000006000LL);
+        server.lookupMessages = {{"older", older}, {"unrelated", unrelated}};
+        server.lookupMessages["older"].insert("chats", QJsonArray{QJsonObject{{"guid", chat}}});
+        server.lookupMessages["unrelated"].insert("chats", QJsonArray{
+            QJsonObject{{"guid", "iMessage;-;unrelated@example.invalid"}},
+        });
+        server.history[chat] = {
+            replyMessage("first-reply", "First", "older", 1700000010300LL),
+            replyMessage("second-reply", "Second", "older", 1700000010200LL),
+            replyMessage("unrelated-reply", "Third", "unrelated", 1700000010100LL),
+        };
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(backend.chats().size(), 1);
+        backend.openChat(chat);
+
+        const auto quoteText = [&backend](const QString &id) {
+            return messageRow(backend, id).value("reply").toMap().value("text").toString();
+        };
+        QTRY_COMPARE(quoteText("first-reply"), older.value("text").toString());
+        QCOMPARE(quoteText("second-reply"), older.value("text").toString());
+        QTRY_COMPARE(server.lookupRequests.value("unrelated"), 1);
+        QCOMPARE(server.lookupRequests.value("older"), 1);
+        const auto query = server.lookupQueries.value("older");
+        QCOMPARE(query.queryItemValue("guid", QUrl::FullyDecoded), QString(BlueBubblesFixture::password));
+        QVERIFY(query.queryItemValue("with", QUrl::FullyDecoded).split(',').contains("chats"));
+        QVERIFY(!quoteText("unrelated-reply").isEmpty());
+        QVERIFY(quoteText("unrelated-reply") != unrelated.value("text").toString());
+        QVERIFY(messageRow(backend, "older").isEmpty());
+        QVERIFY(messageRow(backend, "unrelated").isEmpty());
     }
 
     void backendTracksUnreadWhileHidden() {
@@ -906,6 +994,7 @@ private slots:
         BlueBubblesFixture server;
         const QString link = "https://example.invalid/page?q=one&next=two";
         auto withPhoto = BlueBubblesFixture::message("initial", link, 1700000008000LL);
+        withPhoto.insert("handle", QJsonObject{{"displayName", "Nora"}});
         withPhoto.insert("attachments", QJsonArray{QJsonObject{{"guid", "at_inline"}, {"mimeType", "image/png"}}});
         server.history[BlueBubblesFixture::chatId] = {
             withPhoto, tapback("photo-reaction", 2001, "viewer@example.invalid", 1700000009000LL),
@@ -1008,6 +1097,19 @@ private slots:
         QTRY_VERIFY(!reactions->isVisible());
         QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
         QTRY_VERIFY(reactions->isVisible());
+
+        server.publish(replyMessage("photo-reply", "Nice photo", "initial", 1700000009500LL));
+        QTRY_VERIFY(item(window->contentItem(), "messageReply", true));
+        const auto *quote = item(window->contentItem(), "messageReply", true);
+        const auto *quoteSender = item(window->contentItem(), "messageReplySender", true);
+        const auto *quoteText = item(window->contentItem(), "messageReplyText", true);
+        const auto *replyBody = item(quote->parentItem(), "messageBodyText", true);
+        QVERIFY(quoteSender && quoteText && replyBody);
+        QCOMPARE(quoteSender->property("text").toString(), QString("Nora"));
+        QCOMPARE(quoteText->property("text").toString(), link);
+        QCOMPARE(replyBody->property("text").toString(), MessageLinks::styledText("Nice photo"));
+        QCOMPARE(quoteText->property("lineCount").toInt(), 1);
+        QVERIFY(quote->mapToScene(QPointF(0, quote->height())).y() <= replyBody->mapToScene({}).y());
 
         const auto timestampVisible = [&] {
             const auto *timestamp = item(window->contentItem(), "messageTimestamp");

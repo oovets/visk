@@ -99,6 +99,7 @@ private:
     void loadChats();
     void loadContacts();
     void loadMessages(bool reportErrors = true);
+    void loadReplyParent(const QString &id);
     void loadRecentMessages();
     void refreshOpenView();
     void sendNext();
@@ -115,6 +116,7 @@ private:
     QString handleName(const QJsonObject &handle) const;
     QString contactName(const QString &address) const;
     QString messageText(const QJsonObject &message) const;
+    QVariantMap replyQuote(const QString &id);
 
     void startFeed();
     void handleFeedPacket(const QByteArray &packet);
@@ -138,6 +140,7 @@ private:
     qint64 m_unreadSince = 0;
     QHash<QString, Chat> m_chatData;
     QHash<QString, Message> m_messageData;
+    QHash<QString, QJsonObject> m_replyParents;
     Tapbacks m_tapbacks;
     QQueue<Outgoing> m_outgoing;
     QList<Outgoing> m_acceptedOutgoing;

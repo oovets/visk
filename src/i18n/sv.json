@@ -38,6 +38,7 @@
   "No conversations": "Inga konversationer",
   "No matching conversations": "Inga matchande konversationer",
   "No messages yet": "Inga meddelanden ännu",
+  "Original message unavailable": "Originalmeddelandet saknas",
   "Password": "Lösenord",
   "Quit": "Avsluta",
   "Quit Visk": "Avsluta Visk",
@@ -51,5 +52,6 @@
   "Toggle timestamps": "Visa eller dölj tidsstämplar",
   "Unknown conversation": "Okänd konversation",
   "Unread": "Oläst",
-  "View full image": "Visa hela bilden"
+  "View full image": "Visa hela bilden",
+  "You": "Du"
 }

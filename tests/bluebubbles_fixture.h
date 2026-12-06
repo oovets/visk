@@ -72,6 +72,9 @@ public:
     QJsonArray contacts;
     QHash<QString, QJsonArray> history{{chatId, {message("initial", "Hello", 1700000008000LL)}}};
     QHash<QString, int> historyRequests;
+    QHash<QString, QJsonObject> lookupMessages;
+    QHash<QString, int> lookupRequests;
+    QHash<QString, QUrlQuery> lookupQueries;
     QHash<QString, QByteArray> attachmentBodies;
     QHash<QString, QByteArray> fullAttachmentBodies;
     QHash<QString, int> attachmentRequests;
@@ -210,6 +213,7 @@ private:
         const QString path = url.path();
         const QString chatPrefix = "/api/v1/chat/";
         const QString historySuffix = "/message";
+        const QString messagePrefix = "/api/v1/message/";
         const QString attachmentPrefix = "/api/v1/attachment/";
         const QString downloadSuffix = "/download";
         if (query.queryItemValue("guid", QUrl::FullyDecoded) != password
@@ -225,6 +229,14 @@ private:
             const auto id = path.sliced(chatPrefix.size(), path.size() - chatPrefix.size() - historySuffix.size());
             ++historyRequests[id];
             answerJson(socket, history.value(id));
+        } else if (method == "GET" && path.startsWith(messagePrefix)) {
+            const auto id = path.sliced(messagePrefix.size());
+            ++lookupRequests[id];
+            lookupQueries.insert(id, query);
+            if (lookupMessages.contains(id))
+                answerJson(socket, lookupMessages.value(id));
+            else
+                answer(socket, "{}", "404 Not Found");
         } else if (method == "GET" && path.startsWith(attachmentPrefix) && path.endsWith(downloadSuffix)) {
             const auto id = path.sliced(attachmentPrefix.size(), path.size() - attachmentPrefix.size() - downloadSuffix.size());
             ++attachmentRequests[id];

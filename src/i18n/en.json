@@ -38,6 +38,7 @@
   "No conversations": "No conversations",
   "No matching conversations": "No matching conversations",
   "No messages yet": "No messages yet",
+  "Original message unavailable": "Original message unavailable",
   "Password": "Password",
   "Quit": "Quit",
   "Quit Visk": "Quit Visk",
@@ -51,5 +52,6 @@
   "Toggle timestamps": "Toggle timestamps",
   "Unknown conversation": "Unknown conversation",
   "Unread": "Unread",
-  "View full image": "View full image"
+  "View full image": "View full image",
+  "You": "You"
 }

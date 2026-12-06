@@ -26,6 +26,7 @@ constexpr int recentSyncInterval = 10000;
 constexpr qint64 recentSyncOverlap = 60000;
 constexpr qint64 initialRecentWindow = 24 * 60 * 60 * 1000;
 constexpr qint64 responseLimit = 16 * 1024 * 1024;
+constexpr qint64 replyParentLimit = 256 * 1024;
 constexpr qint64 imageDownloadLimit = 8 * 1024 * 1024;
 constexpr qint64 fullImageDownloadLimit = 48 * 1024 * 1024;
 constexpr int imageDownloadWidth = 800;
@@ -76,12 +77,15 @@ bool isReaction(const QJsonObject &message) {
     return !message.value("associatedMessageGuid").toString().isEmpty();
 }
 
+bool validResourceId(const QString &id) {
+    static const QRegularExpression guidPattern(R"(\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}\z)");
+    return guidPattern.match(id).hasMatch();
+}
+
 bool isImageAttachment(const QJsonObject &attachment) {
     if (attachment.value("hideAttachment").toBool())
         return false;
-    const auto id = attachment.value("guid").toString();
-    static const QRegularExpression guidPattern(R"(\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}\z)");
-    if (!guidPattern.match(id).hasMatch())
+    if (!validResourceId(attachment.value("guid").toString()))
         return false;
     const auto mime = attachment.value("mimeType").toString().section(';', 0, 0).trimmed().toLower();
     if (mime.startsWith("image/"))
@@ -282,6 +286,7 @@ void Backend::openChat(const QString &id) {
     m_chatId = id;
     m_chatTitle = chatName(chat->details);
     m_messageData.clear();
+    m_replyParents.clear();
     m_tapbacks.clear();
     const auto latestId = chat->latest.value("guid").toString();
     if (!latestId.isEmpty() && !isReaction(chat->latest))
@@ -291,8 +296,8 @@ void Backend::openChat(const QString &id) {
     setError(m_sendErrors.value(id, Error::None));
     clearSelectedUnread();
     emit chatChanged();
-    rebuildMessages();
     loadMessages();
+    rebuildMessages();
 }
 
 void Backend::closeChat() {
@@ -300,6 +305,7 @@ void Backend::closeChat() {
     m_chatId.clear();
     m_chatTitle.clear();
     m_messageData.clear();
+    m_replyParents.clear();
     m_tapbacks.clear();
     m_messages.clear();
     m_loadingHistory = false;
@@ -558,6 +564,7 @@ void Backend::loadMessages(bool reportErrors) {
         if (!succeeded(reply) || !results.isArray() || appError(root)) {
             if (reportErrors)
                 setError(rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages);
+            rebuildMessages();
         } else {
             QJsonObject latest;
             bool unreadChanged = false;
@@ -599,6 +606,40 @@ void Backend::loadMessages(bool reportErrors) {
         if (std::exchange(m_reloadHistory, false))
             loadMessages();
     });
+}
+
+void Backend::loadReplyParent(const QString &id) {
+    // An empty entry records an attempted lookup for this open conversation.
+    m_replyParents.insert(id, {});
+    const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
+    auto url = endpoint("/api/v1/message/" + encodedId);
+    QUrlQuery query(url);
+    query.addQueryItem("with", "chats,attachments");
+    url.setQuery(query);
+
+    request(url, "GET", {}, {}, requestTimeout,
+            [this, id, selection = m_historyRevision](QNetworkReply *reply) {
+        const auto cached = m_replyParents.constFind(id);
+        if (selection != m_historyRevision || cached == m_replyParents.cend() || !cached->isEmpty()
+            || !succeeded(reply) || reply->bytesAvailable() > replyParentLimit)
+            return;
+
+        const auto root = QJsonDocument::fromJson(reply->readAll()).object();
+        const auto original = root.value("data").toObject();
+        if (appError(root) || original.value("guid").toString() != id || isReaction(original))
+            return;
+
+        const auto chats = original.value("chats").toArray();
+        const auto belongsToChat = [this](const QJsonValue &chat) {
+            return resolveEventChat(chat.toObject().value("guid").toString()) == m_chatId;
+        };
+        if (resolveEventChat(original.value("chatGuid").toString()) != m_chatId
+            && !std::any_of(chats.cbegin(), chats.cend(), belongsToChat))
+            return;
+
+        m_replyParents.insert(id, original);
+        rebuildMessages();
+    }, replyParentLimit);
 }
 
 void Backend::refreshOpenView() {
@@ -836,6 +877,22 @@ QString Backend::messageText(const QJsonObject &message) const {
     return {};
 }
 
+QVariantMap Backend::replyQuote(const QString &id) {
+    if (const auto original = m_messageData.constFind(id); original != m_messageData.cend())
+        m_replyParents.insert(id, original->data);
+    else if (!m_loadingHistory && !m_replyParents.contains(id))
+        loadReplyParent(id);
+
+    const auto original = m_replyParents.value(id);
+    const auto text = messageText(original).simplified();
+    if (text.isEmpty())
+        return {{"text", tr("Original message unavailable")}, {"sender", QString{}}};
+
+    const auto sender = original.value("isFromMe").toBool() ? tr("You")
+        : handleName(original.value("handle").toObject());
+    return {{"text", text}, {"sender", sender.simplified()}};
+}
+
 void Backend::rebuildChats() {
     QList<QString> keys = m_chatData.keys();
     std::sort(keys.begin(), keys.end(), [this](const QString &a, const QString &b) {
@@ -888,11 +945,11 @@ void Backend::rebuildMessages() {
         const auto second = createdAt(m_messageData.value(b).data);
         return first != second ? first < second : a < b;
     });
-    while (keys.size() > messageLimit)
-        m_messageData.remove(keys.takeFirst());
+    const auto discardCount = std::max<qsizetype>(0, keys.size() - messageLimit);
 
     const bool group = isGroupChat(m_chatData.value(m_chatId).details);
     QVariantList messages;
+    QSet<QString> replyTargets;
     const auto appendMessage = [&](const QJsonObject &message) {
         const auto attachments = message.value("attachments").toArray();
         const auto images = imageAttachments(message);
@@ -904,21 +961,35 @@ void Backend::rebuildMessages() {
             ? QString() : messageText(message);
         if (text.isEmpty() && images.isEmpty())
             return;
+        const auto id = message.value("guid").toString();
+        const auto target = message.value("threadOriginatorGuid").toString();
+        QVariantMap quote;
+        if (!target.isEmpty() && target != id && validResourceId(target)) {
+            replyTargets.insert(target);
+            quote = replyQuote(target);
+        }
         const bool mine = message.value("isFromMe").toBool();
         const auto date = createdAt(message);
         messages.append(QVariantMap{
-            {"id", message.value("guid").toString()},
+            {"id", id},
             {"text", text},
             {"styledText", MessageLinks::styledText(text)},
             {"images", images},
-            {"reactions", m_tapbacks.forMessage(message.value("guid").toString())},
+            {"reactions", m_tapbacks.forMessage(id)},
+            {"reply", quote},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
         });
     };
-    for (const auto &id : keys)
-        appendMessage(m_messageData.value(id).data);
+    // Capture quoted originals before trimming the transcript to its recent rows.
+    for (auto i = discardCount; i < keys.size(); ++i)
+        appendMessage(m_messageData.value(keys.at(i)).data);
+    for (qsizetype i = 0; i < discardCount; ++i)
+        m_messageData.remove(keys.at(i));
+    m_replyParents.removeIf([&](QHash<QString, QJsonObject>::const_iterator entry) {
+        return !replyTargets.contains(entry.key());
+    });
     const auto appendLocalEcho = [&](const Outgoing &message) {
         if (message.chatId == m_chatId && !message.confirmed)
             appendMessage({{"guid", message.tempId}, {"text", message.text},

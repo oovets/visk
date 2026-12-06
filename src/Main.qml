@@ -713,6 +713,7 @@ ApplicationWindow {
                             readonly property var images: modelData.images || []
                             readonly property var reactions: modelData.reactions || []
                             readonly property string styledBody: modelData.styledText || ""
+                            readonly property var reply: modelData.reply || ({})
                             width: messageList.width
                             height: messageBody.height
 
@@ -720,7 +721,7 @@ ApplicationWindow {
                                 id: messageBody
                                 anchors.left: messageRow.outgoing ? undefined : parent.left
                                 anchors.right: messageRow.outgoing ? parent.right : undefined
-                                width: messageBubble.width
+                                width: Math.max(messageBubble.width, messageQuote.width)
                                 spacing: 4
 
                                 Ink {
@@ -732,10 +733,60 @@ ApplicationWindow {
                                     elide: Text.ElideRight
                                 }
 
+                                Item {
+                                    id: messageQuote
+                                    objectName: "messageReply"
+                                    visible: quoteText.text !== ""
+                                    width: quoteText.text === "" ? 0
+                                         : Math.min(messageRow.width * 0.86,
+                                                    Math.max(messageBubble.width, quoteSender.implicitWidth + 8,
+                                                             quoteText.implicitWidth + 8))
+                                    implicitHeight: quoteContent.implicitHeight
+
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        width: 2
+                                        radius: 1
+                                        color: win.divider
+                                    }
+
+                                    Column {
+                                        id: quoteContent
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: 8
+
+                                        Ink {
+                                            id: quoteSender
+                                            objectName: "messageReplySender"
+                                            width: parent.width
+                                            visible: text !== ""
+                                            text: (messageRow.reply.sender || "").replace(/\s+/g, " ").trim()
+                                            color: win.quiet
+                                            font.pixelSize: Math.max(10, win.textSize - 2)
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Ink {
+                                            id: quoteText
+                                            objectName: "messageReplyText"
+                                            width: parent.width
+                                            text: messageRow.reply.text || ""
+                                            color: win.quiet
+                                            font.pixelSize: Math.max(10, win.textSize - 2)
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+
                                 Rectangle {
                                     id: messageBubble
                                     width: Math.min(messageRow.width * 0.86,
                                                     Math.max(messageRow.images.length ? 248 : 54, bubbleText.implicitWidth + 20))
+                                    x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
                                     implicitHeight: bubbleContent.implicitHeight + 15
                                     color: messageRow.outgoing ? win.tint : win.raised
                                     radius: Math.min(theme.radius, 12)

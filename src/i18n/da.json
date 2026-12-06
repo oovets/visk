@@ -38,6 +38,7 @@
   "No conversations": "Ingen samtaler",
   "No matching conversations": "Ingen matchende samtaler",
   "No messages yet": "Ingen beskeder endnu",
+  "Original message unavailable": "Den oprindelige besked mangler",
   "Password": "Adgangskode",
   "Quit": "Afslut",
   "Quit Visk": "Afslut Visk",
@@ -51,5 +52,6 @@
   "Toggle timestamps": "Vis eller skjul tidsstempler",
   "Unknown conversation": "Ukendt samtale",
   "Unread": "Ulæst",
-  "View full image": "Vis hele billedet"
+  "View full image": "Vis hele billedet",
+  "You": "Du"
 }
