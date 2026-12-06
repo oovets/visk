@@ -11,12 +11,13 @@
 </div>
 
 <p align="center">
-  <a href="share/split-view.png"><img src="share/split-view.png" width="290" alt="Two conversations open in Visk's split view"></a>
-  <a href="share/chat-list.png"><img src="share/chat-list.png" width="290" alt="Visk's conversation list with message previews and an unread marker"></a>
+  <a href="share/split-view.png"><img src="share/split-view.png" width="290" alt="Two conversations in Visk's split view, with a reaction, a read receipt and an Add to calendar button"></a>
+  <a href="share/chat-list.png"><img src="share/chat-list.png" width="290" alt="Visk's conversation list with avatars, filters, unread markers and a Needs a reply section"></a>
 </p>
 
-- **One conversation list** with unread markers for iMessage and Telegram.
+- **One conversation list** for iMessage and Telegram, with photos, filters, and the questions you have not answered first.
 - **Two chats in view** with **Ctrl+D**. Reply inline, open photos at full size, and play videos and voice messages.
+- **Search and commands** with **Ctrl+K**, **Catch up** on what you missed, and **Add to calendar** when a message names a time.
 - **Follows your Omarchy theme**, text size and language. On Hyprland, Visk opens in the lower-right corner.
 
 ## Get started
