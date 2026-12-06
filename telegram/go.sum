@@ -110,6 +110,8 @@ github.com/oovets/imessage-tui v0.0.0-20261206192004-807e655b7a27 h1:3wDQyYTvZvu
 github.com/oovets/imessage-tui v0.0.0-20261206192004-807e655b7a27/go.mod h1:fCeeDzNOhI7ZfttoFcYXmDcHmDhMdP1Ms+unYuYs9Pc=
 github.com/oovets/imessage-tui v0.0.0-20261206202143-66b065066359 h1:yph2x8Uww7/7/73qeh6rgbXYVA/Yin6kJXDZHyY6rR4=
 github.com/oovets/imessage-tui v0.0.0-20261206202143-66b065066359/go.mod h1:fCeeDzNOhI7ZfttoFcYXmDcHmDhMdP1Ms+unYuYs9Pc=
+github.com/oovets/imessage-tui v0.0.0-20261206203121-a9fc22ef6fad h1:Ro4zA6xHXl7r2Ymuht20Rwwyyaql872QPVOQ+DMgdO8=
+github.com/oovets/imessage-tui v0.0.0-20261206203121-a9fc22ef6fad/go.mod h1:fCeeDzNOhI7ZfttoFcYXmDcHmDhMdP1Ms+unYuYs9Pc=
 github.com/pelletier/go-toml/v2 v2.2.4 h1:mye9XuhQ6gvn5h28+VilKrrPoQVanw5PMw/TB0t5Ec4=
 github.com/pelletier/go-toml/v2 v2.2.4/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
