@@ -197,6 +197,73 @@ ApplicationWindow {
         textFormat: Text.PlainText
     }
 
+    component InlineAttachment: Rectangle {
+        id: tile
+        required property string attachmentId
+        required property bool nearViewport
+        property bool completed: false
+        property url imageSource: ""
+        property bool unavailable: false
+        readonly property bool shouldLoad: completed && win.visible && visible
+                                           && nearViewport && attachmentId !== ""
+        implicitHeight: Math.round(width * 0.62)
+        color: win.raised
+        radius: Math.min(theme.radius, 6)
+
+        function readCache() {
+            imageSource = attachmentImages.source(attachmentId)
+            unavailable = attachmentImages.failed(attachmentId)
+        }
+
+        function load() {
+            if (!shouldLoad)
+                return
+            readCache()
+            if (!imageSource.toString() && !unavailable)
+                attachmentImages.request(attachmentId)
+        }
+
+        Component.onCompleted: completed = true
+        onShouldLoadChanged: load()
+        onAttachmentIdChanged: {
+            imageSource = ""
+            unavailable = false
+            load()
+        }
+
+        Connections {
+            target: attachmentImages
+            function onChanged(id) {
+                if (id === tile.attachmentId && tile.shouldLoad)
+                    tile.readCache()
+            }
+        }
+
+        Image {
+            id: attachmentPhoto
+            objectName: "inlineMessageImage"
+            anchors.fill: parent
+            anchors.margins: 1
+            source: tile.shouldLoad ? tile.imageSource : ""
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+            cache: false
+            Accessible.name: qsTr("Attachment")
+        }
+
+        Ink {
+            anchors.fill: parent
+            anchors.margins: 8
+            visible: tile.shouldLoad && attachmentPhoto.status !== Image.Ready
+            text: tile.unavailable || attachmentPhoto.status === Image.Error
+                  ? qsTr("Image unavailable") : qsTr("Loading image…")
+            color: win.quiet
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
     component LiveDot: Rectangle {
         radius: width / 2
         color: !backend.configured || backend.live ? theme.accent : win.quiet
@@ -579,6 +646,8 @@ ApplicationWindow {
                             id: messageRow
                             required property var modelData
                             readonly property bool outgoing: modelData.mine
+                            readonly property var images: modelData.images || []
+                            readonly property string styledBody: modelData.styledText || ""
                             width: messageList.width
                             height: messageBody.height
 
@@ -600,20 +669,55 @@ ApplicationWindow {
 
                                 Rectangle {
                                     id: messageBubble
-                                    width: Math.min(messageRow.width * 0.86, Math.max(54, bubbleText.implicitWidth + 20))
-                                    implicitHeight: bubbleText.implicitHeight + 15
+                                    width: Math.min(messageRow.width * 0.86,
+                                                    Math.max(messageRow.images.length ? 248 : 54, bubbleText.implicitWidth + 20))
+                                    implicitHeight: bubbleContent.implicitHeight + 15
                                     color: messageRow.outgoing ? win.tint : win.raised
                                     radius: Math.min(theme.radius, 12)
 
-                                    Ink {
-                                        id: bubbleText
+                                    Column {
+                                        id: bubbleContent
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.top: parent.top
                                         anchors.margins: 10
                                         anchors.topMargin: 7
-                                        text: messageRow.modelData.text || ""
-                                        wrapMode: Text.Wrap
+                                        spacing: 7
+
+                                        Ink {
+                                            id: bubbleText
+                                            objectName: "messageBodyText"
+                                            width: parent.width
+                                            visible: text !== ""
+                                            textFormat: messageRow.styledBody ? Text.StyledText : Text.PlainText
+                                            text: messageRow.styledBody || messageRow.modelData.text || ""
+                                            wrapMode: Text.Wrap
+                                            linkColor: theme.accent
+                                            onLinkActivated: link => backend.openLink(link)
+                                            HoverHandler {
+                                                cursorShape: bubbleText.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                            }
+                                        }
+
+                                        Repeater {
+                                            model: messageRow.images
+                                            delegate: InlineAttachment {
+                                                id: tileDelegate
+                                                required property string modelData
+                                                attachmentId: modelData
+                                                width: bubbleContent.width
+                                                nearViewport: {
+                                                    if (!messageRow || !messageBody || !messageBubble || !bubbleContent
+                                                         || !tileDelegate || !messageList)
+                                                        return false
+                                                    const top = messageRow.y + messageBody.y + messageBubble.y
+                                                                + bubbleContent.y + tileDelegate.y
+                                                    const start = messageList.contentY - messageList.cacheBuffer
+                                                    const end = messageList.contentY + messageList.height + messageList.cacheBuffer
+                                                    return top + height >= start && top <= end
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

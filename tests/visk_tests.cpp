@@ -1,27 +1,55 @@
+#include <QBuffer>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFont>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QImage>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickImageProvider>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 #include <QtTest>
 
+#include "attachmentimages.h"
 #include "backend.h"
 #include "bluebubbles_fixture.h"
 #include "connectionsettings.h"
+#include "messagelinks.h"
 #include "theme.h"
 #include "translator.h"
 
 namespace {
+
+class RecordingUrlHandler : public QObject {
+    Q_OBJECT
+
+public:
+    QUrl opened;
+
+public slots:
+    void record(const QUrl &url) { opened = url; }
+};
+
+QByteArray samplePng() {
+    QImage image(64, 40, QImage::Format_RGB32);
+    image.fill(QColor("#795dd7"));
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+        return {};
+    return bytes;
+}
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
@@ -210,6 +238,71 @@ private slots:
         QTRY_COMPARE(backend.messages().last().toMap().value("text").toString(), QString("Still here"));
         QCOMPARE(backend.messages().size(), 2);
         QTRY_COMPARE(server.pongs, 2);
+    }
+
+    void backendLoadsOnlyImageAttachmentsInTheConversation() {
+        BlueBubblesFixture server;
+        const QString chat = BlueBubblesFixture::chatId;
+        auto photos = BlueBubblesFixture::message("photos", {});
+        photos.insert("attachments", QJsonArray{
+            QJsonObject{{"guid", "at_photo_one"}, {"mimeType", "image/heic"}},
+            QJsonObject{{"guid", "at_photo_two"}, {"transferName", "capture.JPG"}},
+            QJsonObject{{"guid", "at_photo_two"}, {"mimeType", "image/jpeg"}},
+            QJsonObject{{"guid", "at_hidden"}, {"mimeType", "image/png"}, {"hideAttachment", true}},
+            QJsonObject{{"guid", "../not-an-id"}, {"mimeType", "image/png"}},
+            QJsonObject{{"guid", "at_vector"}, {"mimeType", "image/svg+xml"}},
+        });
+        auto onlyPhoto = BlueBubblesFixture::message("photo-only", {}, 1700000008000LL);
+        onlyPhoto.insert("attachments", QJsonArray{QJsonObject{{"guid", "at_photo_one"}, {"mimeType", "image/heic"}}});
+        server.history[chat] = {photos, onlyPhoto};
+        server.chats = {BlueBubblesFixture::conversation(chat, "Test conversation", photos)};
+        const auto png = samplePng();
+        QVERIFY(!png.isEmpty());
+        server.attachmentBodies.insert("at_photo_one", png);
+        server.attachmentBodies.insert("at_photo_two", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"/>");
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        AttachmentImages images(backend);
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(backend.chats().size(), 1);
+        backend.openChat(chat);
+        QTRY_VERIFY(!backend.loading() && backend.messages().size() == 2);
+        const auto row = backend.messages().last().toMap();
+        QCOMPARE(row.value("images").toStringList(), (QStringList{"at_photo_one", "at_photo_two"}));
+        const auto imageOnlyRow = backend.messages().first().toMap();
+        QCOMPARE(imageOnlyRow.value("images").toStringList(), QStringList{"at_photo_one"});
+        QVERIFY(imageOnlyRow.value("styledText").toString().isEmpty());
+        QVERIFY(!backend.fetchImage("at_hidden", [](QByteArray) {}));
+        QVERIFY(!backend.fetchImage("../not-an-id", [](QByteArray) {}));
+        QVERIFY(!backend.fetchImage("at_vector", [](QByteArray) {}));
+
+        images.request("at_photo_one");
+        images.request("at_photo_one");
+        QTRY_VERIFY(!images.source("at_photo_one").isEmpty());
+        QCOMPARE(images.source("at_photo_one").scheme(), QString("image"));
+        QCOMPARE(server.attachmentRequests.value("at_photo_one"), 1);
+        QCOMPARE(server.attachmentQuery.queryItemValue("guid", QUrl::FullyDecoded), QString(BlueBubblesFixture::password));
+        QCOMPARE(server.attachmentQuery.queryItemValue("width"), QString("800"));
+
+        images.request("at_photo_two");
+        QTRY_VERIFY(images.failed("at_photo_two"));
+        QVERIFY(images.source("at_photo_two").isEmpty());
+    }
+
+    void messageLinksKeepPunctuationAndIgnoreUnsafeSchemes() {
+        QVERIFY(MessageLinks::isOpenable("https://example.invalid/a?x=1&y=two"));
+        QVERIFY(!MessageLinks::isOpenable("file:///etc/hosts"));
+        QVERIFY(!MessageLinks::isOpenable("javascript:alert(1)"));
+        QVERIFY(!MessageLinks::isOpenable("https://user@example.invalid/path"));
+        const auto text = MessageLinks::styledText(
+            "<b>Quoted</b> (https://example.invalid/wiki/Qt_(software)).\nwww.example.invalid");
+        QVERIFY(text.contains("&lt;b&gt;Quoted&lt;/b&gt;"));
+        QVERIFY(text.contains("href=\"https://example.invalid/wiki/Qt_(software)\""));
+        QVERIFY(text.contains("</a>)."));
+        QVERIFY(text.contains("<br"));
+        QVERIFY(text.contains("href=\"https://www.example.invalid\"")
+                || text.contains("href=\"https://www.example.invalid/\""));
     }
 
     void backendTracksUnreadWhileHidden() {
@@ -729,11 +822,19 @@ private slots:
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend;
+        AttachmentImages attachmentImages(backend);
         ConnectionSettings connection;
         BlueBubblesFixture server;
+        const QString link = "https://example.invalid/page?q=one&next=two";
+        auto withPhoto = BlueBubblesFixture::message("initial", link, 1700000008000LL);
+        withPhoto.insert("attachments", QJsonArray{QJsonObject{{"guid", "at_inline"}, {"mimeType", "image/png"}}});
+        server.history[BlueBubblesFixture::chatId] = {withPhoto};
+        server.attachmentBodies.insert("at_inline", samplePng());
+        QVERIFY(!server.attachmentBodies.value("at_inline").isEmpty());
         QVERIFY(server.listen(QHostAddress::LocalHost));
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider("attachments", attachmentImages.createProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -742,6 +843,7 @@ private slots:
         engine.rootContext()->setContextProperty("translator", &translator);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("attachmentImages", &attachmentImages);
         engine.rootContext()->setContextProperty("connection", &connection);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -769,6 +871,19 @@ private slots:
         auto *composer = item(window->contentItem(), "composer");
         QVERIFY(composer && composer->isVisible());
         QTRY_VERIFY(composer->hasActiveFocus());
+        QTRY_VERIFY(item(window->contentItem(), "inlineMessageImage"));
+        QTRY_COMPARE(item(window->contentItem(), "inlineMessageImage")->property("status").toInt(), 1);
+        QVERIFY(item(window->contentItem(), "inlineMessageImage")->isVisible());
+
+        RecordingUrlHandler browser;
+        QDesktopServices::setUrlHandler("https", &browser, "record");
+        const auto restoreBrowser = qScopeGuard([] { QDesktopServices::unsetUrlHandler("https"); });
+        const auto *body = item(window->contentItem(), "messageBodyText");
+        QVERIFY(body && body->isVisible());
+        const QPointF linkPosition(12, body->property("font").value<QFont>().pixelSize() / 2.0);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, body->mapToScene(linkPosition).toPoint());
+        QTRY_COMPARE(browser.opened, QUrl(link));
+
         const auto timestampVisible = [&] {
             const auto *timestamp = item(window->contentItem(), "messageTimestamp");
             return timestamp && timestamp->isVisible();

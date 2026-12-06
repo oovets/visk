@@ -3,8 +3,9 @@
 ![Visk displaying a sample conversation](share/preview.png)
 
 A compact BlueBubbles client for reading and sending text in existing iMessage
-conversations. On Hyprland it opens in the lower-right corner of the active
-display. It follows Omarchy’s palette, text size, window rounding and language.
+conversations, with clickable links and inline photos. On Hyprland it opens in
+the lower-right corner of the active display. It follows Omarchy’s palette, text
+size, window rounding and language.
 
 Open **Visk** from the app launcher. On first launch it can use
 `BB_SERVER_URL` and `BB_PASSWORD` or the settings from an existing

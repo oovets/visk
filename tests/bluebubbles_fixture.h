@@ -72,6 +72,9 @@ public:
     QJsonArray contacts;
     QHash<QString, QJsonArray> history{{chatId, {message("initial", "Hello", 1700000008000LL)}}};
     QHash<QString, int> historyRequests;
+    QHash<QString, QByteArray> attachmentBodies;
+    QHash<QString, int> attachmentRequests;
+    QUrlQuery attachmentQuery;
     QJsonArray recentMessages;
     QJsonObject recentRequest;
     QJsonObject sent;
@@ -121,8 +124,9 @@ private:
         answer(socket, QJsonDocument(QJsonObject{{"status", 200}, {"data", data}}).toJson());
     }
 
-    static void answer(QTcpSocket *socket, const QByteArray &body, const QByteArray &status = "200 OK") {
-        socket->write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "
+    static void answer(QTcpSocket *socket, const QByteArray &body, const QByteArray &status = "200 OK",
+                       const QByteArray &contentType = "application/json") {
+        socket->write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: " + contentType + "\r\nContent-Length: "
                       + QByteArray::number(body.size()) + "\r\n\r\n" + body);
         socket->disconnectFromHost();
     }
@@ -205,6 +209,8 @@ private:
         const QString path = url.path();
         const QString chatPrefix = "/api/v1/chat/";
         const QString historySuffix = "/message";
+        const QString attachmentPrefix = "/api/v1/attachment/";
+        const QString downloadSuffix = "/download";
         if (query.queryItemValue("guid", QUrl::FullyDecoded) != password
             && query.queryItemValue("password", QUrl::FullyDecoded) != password) {
             answer(socket, "{}", "401 Unauthorized");
@@ -218,6 +224,14 @@ private:
             const auto id = path.sliced(chatPrefix.size(), path.size() - chatPrefix.size() - historySuffix.size());
             ++historyRequests[id];
             answerJson(socket, history.value(id));
+        } else if (method == "GET" && path.startsWith(attachmentPrefix) && path.endsWith(downloadSuffix)) {
+            const auto id = path.sliced(attachmentPrefix.size(), path.size() - attachmentPrefix.size() - downloadSuffix.size());
+            ++attachmentRequests[id];
+            attachmentQuery = query;
+            if (attachmentBodies.contains(id))
+                answer(socket, attachmentBodies.value(id), "200 OK", "image/png");
+            else
+                answer(socket, "{}", "404 Not Found");
         } else if (path == "/api/v1/message/text" && method == "POST") {
             ++sends;
             sent = QJsonDocument::fromJson(body).object();

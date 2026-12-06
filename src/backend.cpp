@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "messagelinks.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -25,6 +26,8 @@ constexpr int recentSyncInterval = 10000;
 constexpr qint64 recentSyncOverlap = 60000;
 constexpr qint64 initialRecentWindow = 24 * 60 * 60 * 1000;
 constexpr qint64 responseLimit = 16 * 1024 * 1024;
+constexpr qint64 imageDownloadLimit = 8 * 1024 * 1024;
+constexpr int imageDownloadWidth = 800;
 
 int httpStatus(const QNetworkReply *reply) {
     return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -70,6 +73,38 @@ void applyFields(QJsonObject &target, const QJsonObject &update) {
 
 bool isReaction(const QJsonObject &message) {
     return !message.value("associatedMessageGuid").toString().isEmpty();
+}
+
+bool isImageAttachment(const QJsonObject &attachment) {
+    if (attachment.value("hideAttachment").toBool())
+        return false;
+    const auto id = attachment.value("guid").toString();
+    static const QRegularExpression guidPattern(R"(\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}\z)");
+    if (!guidPattern.match(id).hasMatch())
+        return false;
+    const auto mime = attachment.value("mimeType").toString().section(';', 0, 0).trimmed().toLower();
+    if (mime.startsWith("image/"))
+        return mime != "image/svg+xml";
+    if (!mime.isEmpty() && mime != "application/octet-stream")
+        return false;
+
+    // Older servers can leave the MIME type empty even for a normal photo.
+    static const QSet<QString> imageSuffixes{
+        "avif", "bmp", "gif", "heic", "heif", "jpeg", "jpg", "png", "tif", "tiff", "webp",
+    };
+    const auto name = attachment.value("transferName").toString();
+    return name.contains('.') && imageSuffixes.contains(name.section('.', -1).toLower());
+}
+
+QStringList imageAttachments(const QJsonObject &message) {
+    QStringList ids;
+    for (const auto &value : message.value("attachments").toArray()) {
+        const auto attachment = value.toObject();
+        if (isImageAttachment(attachment))
+            ids.append(attachment.value("guid").toString());
+    }
+    ids.removeDuplicates();
+    return ids;
 }
 
 bool isGroupChat(const QJsonObject &chat) {
@@ -300,6 +335,37 @@ QUrl Backend::endpoint(const QString &path) const {
     query.addQueryItem("guid", QString::fromLatin1(QUrl::toPercentEncoding(m_password)));
     result.setQuery(query);
     return result;
+}
+
+bool Backend::openLink(const QString &url) const {
+    return MessageLinks::open(url);
+}
+
+bool Backend::fetchImage(const QString &id, std::function<void(QByteArray)> finished) {
+    const auto belongsToChat = [&](const Message &message) {
+        const auto attachments = message.data.value("attachments").toArray();
+        return std::any_of(attachments.cbegin(), attachments.cend(), [&](const QJsonValue &value) {
+            const auto attachment = value.toObject();
+            return attachment.value("guid").toString() == id && isImageAttachment(attachment);
+        });
+    };
+    if (!configured() || !std::any_of(m_messageData.cbegin(), m_messageData.cend(), belongsToChat))
+        return false;
+
+    const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
+    auto url = endpoint("/api/v1/attachment/" + encodedId + "/download");
+    QUrlQuery query(url);
+    query.addQueryItem("width", QString::number(imageDownloadWidth));
+    url.setQuery(query);
+    auto *reply = request(url, "GET", {}, {}, requestTimeout, [finished = std::move(finished)](QNetworkReply *reply) {
+        finished(succeeded(reply) && reply->bytesAvailable() <= imageDownloadLimit ? reply->readAll() : QByteArray());
+    });
+    reply->setReadBufferSize(imageDownloadLimit + 1);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > imageDownloadLimit)
+            reply->abort();
+    });
+    return true;
 }
 
 QNetworkReply *Backend::request(const QUrl &url, const QByteArray &method, const QByteArray &body,
@@ -791,14 +857,23 @@ void Backend::rebuildMessages() {
     const bool group = isGroupChat(m_chatData.value(m_chatId).details);
     QVariantList messages;
     const auto appendMessage = [&](const QJsonObject &message) {
-        const auto text = messageText(message);
-        if (text.isEmpty())
+        const auto attachments = message.value("attachments").toArray();
+        const auto images = imageAttachments(message);
+        const bool hasOnlyImages = !images.isEmpty()
+            && std::all_of(attachments.cbegin(), attachments.cend(), [](const QJsonValue &attachment) {
+                return attachment.toObject().value("hideAttachment").toBool() || isImageAttachment(attachment.toObject());
+            });
+        const auto text = hasOnlyImages && message.value("text").toString().trimmed().isEmpty()
+            ? QString() : messageText(message);
+        if (text.isEmpty() && images.isEmpty())
             return;
         const bool mine = message.value("isFromMe").toBool();
         const auto date = createdAt(message);
         messages.append(QVariantMap{
             {"id", message.value("guid").toString()},
             {"text", text},
+            {"styledText", MessageLinks::styledText(text)},
+            {"images", images},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},

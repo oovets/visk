@@ -42,11 +42,13 @@ public:
     bool live() const { return m_live; }
 
     void setWindowActive(bool active);
+    bool fetchImage(const QString &id, std::function<void(QByteArray)> finished);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
     Q_INVOKABLE void openChat(const QString &id);
     Q_INVOKABLE void closeChat();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool send(const QString &text);
+    Q_INVOKABLE bool openLink(const QString &url) const;
     Q_INVOKABLE void retranslate();
 
 signals:

@@ -8,12 +8,14 @@
 #include <QKeySequence>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickImageProvider>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QScreen>
 #include <QTimer>
 #include <QUrl>
 
+#include "attachmentimages.h"
 #include "backend.h"
 #include "connectionsettings.h"
 #include "desktopcontrols.h"
@@ -92,16 +94,19 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
+    AttachmentImages attachmentImages(backend);
     ConnectionSettings connection;
     QObject::connect(&connection, &ConnectionSettings::connectionAvailable, &backend, &Backend::openConnection);
     QObject::connect(&translator, &Translator::changed, &backend, &Backend::retranslate);
     QObject::connect(&translator, &Translator::changed, &connection, &ConnectionSettings::retranslate);
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider("attachments", attachmentImages.createProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("attachmentImages", &attachmentImages);
     engine.rootContext()->setContextProperty("connection", &connection);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
