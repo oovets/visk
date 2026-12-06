@@ -333,6 +333,15 @@ QString contactDisplayName(const QJsonObject &contact) {
     return looksLikeAddress(addressKey(nickname)) ? QString{} : nickname;
 }
 
+// Names one message for later comparison: its id, or its time when it has none.
+QString messageKey(const QJsonObject &message) {
+    const auto id = message.value("guid").toString();
+    if (!id.isEmpty())
+        return id;
+    const auto time = message.value("dateCreated").toInteger();
+    return time > 0 ? QString::number(time) : QString();
+}
+
 // Every phone number and email a BlueBubbles contact lists, as address keys.
 QStringList contactAddressKeys(const QJsonObject &contact) {
     QStringList keys;
@@ -387,6 +396,7 @@ Backend::Backend(QObject *parent, const QString &telegramProgram)
         QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
         settings.setFallbacksEnabled(false);
         m_showAvatars = settings.value("showAvatars", true).toBool();
+        m_dismissedReplies = settings.value("dismissedReplies").toMap();
     }
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &Backend::startFeed);
@@ -1842,7 +1852,8 @@ void Backend::rebuildChats() {
             {"network", isTelegram(id) ? QStringLiteral("telegram") : QStringLiteral("imessage")},
             {"group", group},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
-            {"awaitingReply", !mine && preview.trimmed().endsWith('?')},
+            {"awaitingReply", !mine && preview.trimmed().endsWith('?')
+                                  && m_dismissedReplies.value(id).toString() != messageKey(entry.latest)},
             {"avatar", chatAvatar(entry)},
             {"unread", unread},
         });
@@ -2141,6 +2152,26 @@ void Backend::setShowAvatars(bool show) {
     settings.setFallbacksEnabled(false);
     settings.setValue("showAvatars", show);
     emit showAvatarsChanged();
+}
+
+void Backend::dismissReply(const QString &chatId) {
+    const auto chat = m_chatData.constFind(chatId);
+    if (chat == m_chatData.cend())
+        return;
+    const auto key = messageKey(chat->latest);
+    if (key.isEmpty() || m_dismissedReplies.value(chatId).toString() == key)
+        return;
+    m_dismissedReplies.insert(chatId, key);
+    // Kept small: past a few hundred, forget chats no longer loaded (a network
+    // that has not connected yet keeps its own until then).
+    if (m_dismissedReplies.size() > 300) {
+        for (auto it = m_dismissedReplies.begin(); it != m_dismissedReplies.end();)
+            it = m_chatData.contains(it.key()) ? std::next(it) : m_dismissedReplies.erase(it);
+    }
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    settings.setValue("dismissedReplies", m_dismissedReplies);
+    rebuildChats();
 }
 
 void Backend::markAllRead() {

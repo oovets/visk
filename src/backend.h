@@ -88,6 +88,8 @@ public:
     Q_INVOKABLE bool openLink(const QString &url) const;
     Q_INVOKABLE void retranslate();
     Q_INVOKABLE void markAllRead();
+    // Takes a chat out of "Needs a reply" until a newer message arrives; kept between runs.
+    Q_INVOKABLE void dismissReply(const QString &chatId);
     // Messages Visk holds (open chats and each chat's latest) that contain term, newest first.
     Q_INVOKABLE QVariantList searchMessages(const QString &term, int limit = 12) const;
     // Serves contact photos as image://avatars/<id>; the engine owns what it returns.
@@ -237,6 +239,7 @@ private:
     QHash<QString, QString> m_contacts;
     const std::shared_ptr<AvatarCache> m_avatarCache;
     QHash<QString, QString> m_avatars; // address key -> image id
+    QVariantMap m_dismissedReplies;    // chat id -> the message it was dismissed at
     QSet<QString> m_avatarRequested;   // address keys already asked for
     quint64 m_avatarGeneration = 0;
     bool m_loadingAvatars = false;

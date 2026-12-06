@@ -86,7 +86,9 @@ It prompts you for any credentials it needs. Get your API ID and hash under
   **Ctrl+Shift+A** to hide or show the avatars; Visk keeps your choice.
 - Use the filters above the conversation list to show **All**, **Unread**, or only
   iMessage or Telegram chats. Questions from the last three days that you have
-  not answered appear first under **Needs a reply**.
+  not answered appear first under **Needs a reply**. If one needs no answer,
+  click **×** on its row or select it and press **Delete**; it comes back only
+  with a newer message.
 - Press **Ctrl+K** to search conversations and the messages Visk has loaded, or
   to run a command such as **Mark all as read** or **Split view**.
 - Click **Catch up** when you have unread conversations to see the newest

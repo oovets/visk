@@ -455,6 +455,35 @@ private slots:
         QTRY_VERIFY(server.contactQueries.size() >= queries + 2);
     }
 
+    void backendLetsAQuestionGoUnanswered() {
+        BlueBubblesFixture server;
+        const QString chat = "iMessage;-;question@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(
+            chat, "Question", BlueBubblesFixture::message("q1", "Coffee later?", 1700000020000LL)));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        {
+            Backend backend;
+            QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+            const auto waiting = [&] { return chatRow(backend, chat).value("awaitingReply").toBool(); };
+            QTRY_VERIFY(waiting());
+            backend.dismissReply(chat);
+            QVERIFY(!waiting());
+            backend.dismissReply("iMessage;-;nobody@example.invalid"); // unknown chats are ignored
+        }
+
+        // Kept between runs, for that message only.
+        Backend again;
+        again.setWindowActive(true);
+        QVERIFY(again.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(again.live() && !chatRow(again, chat).isEmpty() && server.canPublish());
+        QVERIFY(!chatRow(again, chat).value("awaitingReply").toBool());
+        auto newer = BlueBubblesFixture::message("q2", "Or tomorrow?", QDateTime::currentMSecsSinceEpoch());
+        newer.insert("chatGuid", chat);
+        server.publish(newer);
+        QTRY_VERIFY(chatRow(again, chat).value("awaitingReply").toBool());
+    }
+
     void backendRemembersWhetherToShowAvatars() {
         Backend first;
         QVERIFY(first.showAvatars());
@@ -2310,6 +2339,18 @@ private slots:
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(avatarShown());
         QTRY_VERIFY(list->hasActiveFocus() && !search->isVisible());
+
+        // A question goes under "Needs a reply"; Delete on the list takes it out.
+        QTRY_VERIFY(server.canPublish());
+        auto question = BlueBubblesFixture::message("question", "Lunch?", QDateTime::currentMSecsSinceEpoch());
+        question.insert("chatGuid", notificationChat);
+        server.publish(question);
+        QTRY_VERIFY(chatRow(backend, notificationChat).value("awaitingReply").toBool());
+        list->setProperty("currentIndex", 0);
+        QTRY_VERIFY(item(window->contentItem(), "dismissReplyButton", true));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(!chatRow(backend, notificationChat).value("awaitingReply").toBool());
+        QTRY_VERIFY(!item(window->contentItem(), "dismissReplyButton", true));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

@@ -1789,13 +1789,20 @@ ApplicationWindow {
                                 return rows
                             const waiting = rows.filter(recent)
                             const rest = rows.filter(chat => !recent(chat))
-                            const head = (title, chat, i) => Object.assign({}, chat, { heading: i === 0 ? title : "" })
-                            return waiting.map((chat, i) => head(qsTr("Needs a reply"), chat, i))
-                                .concat(rest.map((chat, i) => head(qsTr("Recent"), chat, i)))
+                            const head = (title, chat, i, waits) =>
+                                Object.assign({}, chat, { heading: i === 0 ? title : "", waiting: waits })
+                            return waiting.map((chat, i) => head(qsTr("Needs a reply"), chat, i, true))
+                                .concat(rest.map((chat, i) => head(qsTr("Recent"), chat, i, false)))
                         }
                         model: visibleChats
                         Keys.onReturnPressed: chatList.openSelection()
                         Keys.onEnterPressed: chatList.openSelection()
+                        // Delete takes the selected chat out of "Needs a reply".
+                        Keys.onDeletePressed: {
+                            const chat = visibleChats[Math.max(0, currentIndex)]
+                            if (chat && chat.waiting)
+                                backend.dismissReply(chat.id)
+                        }
 
                         function openSelection() {
                             const chat = visibleChats[Math.max(0, currentIndex)]
@@ -1912,6 +1919,18 @@ ApplicationWindow {
                                         Item {
                                             Layout.fillWidth: true
                                             visible: !chatRow.modelData.preview
+                                        }
+                                        Action {
+                                            objectName: "dismissReplyButton"
+                                            visible: chatRow.modelData.waiting === true
+                                                     && (chatRow.hovered || chatRow.ListView.isCurrentItem)
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 22
+                                            text: "×"
+                                            description: qsTr("Doesn't need a reply")
+                                            iconSize: win.textSize + 2
+                                            focusPolicy: Qt.NoFocus
+                                            onClicked: backend.dismissReply(chatRow.modelData.id)
                                         }
                                         Rectangle {
                                             objectName: "unreadDot"
@@ -2817,6 +2836,9 @@ ApplicationWindow {
         readonly property var commands: [
             { label: qsTr("Catch up"), when: win.unreadCount > 0, run: () => win.showCatchUp() },
             { label: qsTr("Mark all as read"), when: win.unreadCount > 0, run: () => backend.markAllRead() },
+            { label: qsTr("Doesn't need a reply"),
+              when: win.inChat && backend.chats.some(chat => chat.id === backend.chatId && chat.awaitingReply),
+              run: () => backend.dismissReply(backend.chatId) },
             { label: win.splitOpen ? qsTr("Close split view") : qsTr("Split view"), key: "Ctrl+D",
               when: win.inChat, run: () => win.toggleSplit() },
             { label: qsTr("Edit contact alias"), key: "F2", when: editAliasButton.visible, run: () => aliasDialog.edit() },
