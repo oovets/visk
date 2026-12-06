@@ -1105,7 +1105,7 @@ ApplicationWindow {
             cacheBuffer: 150
             verticalLayoutDirection: ListView.BottomToTop
             model: pane.displayedMessages
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
             TapHandler {
                 enabled: win.splitOpen && !pane.active
@@ -1771,7 +1771,7 @@ ApplicationWindow {
                         onCountChanged: if (count && currentIndex < 0) currentIndex = 0
                         activeFocusOnTab: true
                         keyNavigationWraps: true
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                         // Questions you have not answered in the last three days come
                         // first, under their own heading, unless you are searching.
@@ -2089,6 +2089,7 @@ ApplicationWindow {
                             Layout.preferredHeight: Math.max(41, Math.min(win.splitOpen ? 82 : 115, composer.contentHeight + 19))
                             clip: true
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            ScrollBar.vertical.policy: ScrollBar.AlwaysOff
 
                             background: Rectangle {
                                 objectName: "composerBackground"
@@ -2188,7 +2189,7 @@ ApplicationWindow {
                         keyNavigationWraps: true
                         model: win.catchingUp ? backend.chats.filter(chat => chat.unread) : []
                         Accessible.name: qsTr("Catch up")
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
                         Keys.onReturnPressed: if (currentItem) currentItem.clicked()
                         Keys.onEnterPressed: if (currentItem) currentItem.clicked()
 
@@ -2390,8 +2391,8 @@ ApplicationWindow {
                     boundsBehavior: Flickable.StopAtBounds
                     contentWidth: Math.max(width, fullImagePhoto.width)
                     contentHeight: Math.max(height, fullImagePhoto.height)
-                    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AlwaysOff }
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                     Image {
                         id: fullImagePhoto
@@ -2919,7 +2920,7 @@ ApplicationWindow {
                 clip: true
                 keyNavigationWraps: true
                 model: palette.results
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                 delegate: AbstractButton {
                     id: paletteRow
