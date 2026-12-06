@@ -7,6 +7,9 @@ conversations, with clickable links and inline photos. On Hyprland it opens in
 the lower-right corner of the active display. It follows Omarchy’s palette, text
 size, window rounding and language.
 
+Click a photo to open it fullscreen. Switch to 100% to inspect it at its
+original size, and press Esc to return to the conversation.
+
 Open **Visk** from the app launcher. On first launch it can use
 `BB_SERVER_URL` and `BB_PASSWORD` or the settings from an existing
 `imessage-tui` installation. Enter the server address and password in Visk
@@ -31,7 +34,8 @@ o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
 | Enter | Open the selected conversation or send the message |
 | Shift+Enter | Insert a line break |
 | Ctrl+K | Find a conversation |
-| Ctrl+R | Reload the current view |
+| Ctrl+R | Show or hide message reactions |
+| Ctrl+Shift+R | Reload the current view |
 | Ctrl+T | Show or hide message timestamps |
 | Ctrl+W | Hide Visk |
 | Ctrl+Q | Quit Visk |

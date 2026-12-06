@@ -23,9 +23,9 @@ public:
 
     Startup start(bool toggle);
     void attach(QQuickWindow *window, const QIcon &icon);
-    void retranslate();
 
 public slots:
+    void retranslate();
     Q_SCRIPTABLE void Show();
     Q_SCRIPTABLE void Toggle();
 

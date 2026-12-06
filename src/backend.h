@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tapbacks.h"
 #include "websockettransport.h"
 
 #include <QHash>
@@ -43,6 +44,7 @@ public:
 
     void setWindowActive(bool active);
     bool fetchImage(const QString &id, std::function<void(QByteArray)> finished);
+    QNetworkReply *fetchFullImage(const QString &id, std::function<void(QByteArray)> finished);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
     Q_INVOKABLE void openChat(const QString &id);
     Q_INVOKABLE void closeChat();
@@ -88,7 +90,9 @@ private:
 
     using ReplyHandler = std::function<void(QNetworkReply *)>;
     QNetworkReply *request(const QUrl &url, const QByteArray &method, const QByteArray &body,
-                           const QByteArray &contentType, int timeout, ReplyHandler handler);
+                           const QByteArray &contentType, int timeout, ReplyHandler handler, qint64 sizeLimit = 0);
+    QNetworkReply *fetchAttachmentImage(const QString &id, int width, qint64 sizeLimit,
+                                        std::function<void(QByteArray)> finished);
     QUrl endpoint(const QString &path) const;
     void setError(Error error);
     void setLive(bool live);
@@ -101,7 +105,7 @@ private:
     void confirmOutgoing(const QString &chat, const QJsonObject &message);
     void rebuildChats();
     void rebuildMessages();
-    void receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread);
+    bool receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread, bool live = false);
     void receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
                         const QJsonObject &details = {}, bool mayMarkUnread = false);
     bool observeIncoming(const QString &chatId, const QJsonObject &message, bool mayMarkUnread);
@@ -134,6 +138,7 @@ private:
     qint64 m_unreadSince = 0;
     QHash<QString, Chat> m_chatData;
     QHash<QString, Message> m_messageData;
+    Tapbacks m_tapbacks;
     QQueue<Outgoing> m_outgoing;
     QList<Outgoing> m_acceptedOutgoing;
     QHash<QString, QString> m_contacts;

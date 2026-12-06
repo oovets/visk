@@ -84,6 +84,7 @@ void DesktopControls::attach(QQuickWindow *window, const QIcon &icon) {
             Toggle();
     });
     connect(window, &QWindow::visibilityChanged, this, &DesktopControls::retranslate);
+    connect(window, SIGNAL(imageViewerOpenChanged()), this, SLOT(retranslate()));
 
     switch (std::exchange(m_pending, PendingVisibility::None)) {
     case PendingVisibility::Show: Show(); break;
@@ -109,11 +110,7 @@ void DesktopControls::Show() {
         m_pending = PendingVisibility::Show;
         return;
     }
-    if (m_window->visibility() == QWindow::Minimized)
-        m_window->showNormal();
-    else
-        m_window->show();
-    m_window->requestActivate();
+    QMetaObject::invokeMethod(m_window.data(), "showVisk");
 }
 
 void DesktopControls::Toggle() {
@@ -125,12 +122,13 @@ void DesktopControls::Toggle() {
         case PendingVisibility::Hide: m_pending = PendingVisibility::Show; break;
         }
     } else if (windowShown()) {
-        m_window->hide();
+        QMetaObject::invokeMethod(m_window.data(), "hideVisk");
     } else {
         Show();
     }
 }
 
 bool DesktopControls::windowShown() const {
-    return m_window && m_window->isVisible() && m_window->visibility() != QWindow::Minimized;
+    return m_window && (m_window->property("imageViewerOpen").toBool()
+                        || (m_window->isVisible() && m_window->visibility() != QWindow::Minimized));
 }

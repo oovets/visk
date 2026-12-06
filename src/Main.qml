@@ -33,9 +33,11 @@ ApplicationWindow {
     readonly property bool inChat: backend.chatId !== "" && !setupVisible
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
     readonly property bool popupOpen: help.visible || discardDialog.visible
+    readonly property bool imageViewerOpen: fullImageWindow.visible
     property bool editingConnection: false
     property bool quitting: false
     property bool showTimestamps: true
+    property bool showReactions: true
     property var drafts: Object.create(null)
     property string lastDraftChat: ""
     property string displayedChat: ""
@@ -91,6 +93,46 @@ ApplicationWindow {
         return Object.keys(win.drafts).some(id => win.drafts[id].trim() !== "")
     }
 
+    function showVisk() {
+        if (win.imageViewerOpen) {
+            fullImageWindow.showFullScreen()
+            fullImageWindow.requestActivate()
+        } else {
+            if (win.visibility === Window.Minimized)
+                win.showNormal()
+            else
+                win.show()
+            win.requestActivate()
+        }
+    }
+
+    function hideVisk() {
+        if (win.imageViewerOpen)
+            win.closeImageViewer(false)
+        win.hide()
+    }
+
+    function openImageViewer(id) {
+        if (!id || win.imageViewerOpen)
+            return
+        fullImageWindow.actualSize = false
+        attachmentImages.openFull(id)
+        fullImageWindow.showFullScreen()
+        fullImageWindow.requestActivate()
+        win.hide()
+    }
+
+    function closeImageViewer(restoreChat) {
+        if (!win.imageViewerOpen)
+            return
+        if (restoreChat && !win.quitting) {
+            win.show()
+            win.requestActivate()
+        }
+        fullImageWindow.hide()
+        attachmentImages.closeFull()
+    }
+
     function quitApp() {
         win.quitting = true
         Qt.quit()
@@ -104,15 +146,15 @@ ApplicationWindow {
             return
         }
         help.close()
-        win.show()
-        win.requestActivate()
+        win.closeImageViewer(false)
+        win.showVisk()
         discardDialog.open()
     }
 
     onClosing: function(event) {
         if (!win.quitting) {
             event.accepted = false
-            win.hide()
+            win.hideVisk()
         }
     }
 
@@ -166,13 +208,14 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Q"; enabled: !win.popupOpen; onActivated: win.requestQuit() }
     Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.hide() }
     Shortcut { sequence: "Ctrl+T"; enabled: !win.popupOpen; onActivated: win.showTimestamps = !win.showTimestamps }
+    Shortcut { sequence: "Ctrl+R"; enabled: !win.popupOpen; onActivated: win.showReactions = !win.showReactions }
     Shortcut {
         sequence: "Ctrl+K"
         enabled: backend.configured && !win.popupOpen
         onActivated: win.showList()
     }
     Shortcut {
-        sequence: "Ctrl+R"
+        sequence: "Ctrl+Shift+R"
         enabled: backend.configured && !win.setupVisible && !win.popupOpen
         onActivated: backend.refresh()
     }
@@ -209,6 +252,17 @@ ApplicationWindow {
         implicitHeight: Math.round(width * 0.62)
         color: win.raised
         radius: Math.min(theme.radius, 6)
+        border.width: activeFocus || tileHover.hovered ? 1 : 0
+        border.color: activeFocus ? theme.accent : win.divider
+        activeFocusOnTab: shouldLoad
+        Accessible.name: qsTr("View full image")
+        Accessible.role: Accessible.Button
+        Accessible.onPressAction: tile.openFull()
+
+        function openFull() {
+            if (shouldLoad)
+                win.openImageViewer(attachmentId)
+        }
 
         function readCache() {
             imageSource = attachmentImages.source(attachmentId)
@@ -238,6 +292,15 @@ ApplicationWindow {
                     tile.readCache()
             }
         }
+
+        TapHandler { onTapped: tile.openFull() }
+        HoverHandler {
+            id: tileHover
+            cursorShape: tile.shouldLoad ? Qt.PointingHandCursor : Qt.ArrowCursor
+        }
+        Keys.onReturnPressed: tile.openFull()
+        Keys.onEnterPressed: tile.openFull()
+        Keys.onSpacePressed: tile.openFull()
 
         Image {
             id: attachmentPhoto
@@ -321,10 +384,11 @@ ApplicationWindow {
         verticalAlignment: TextInput.AlignVCenter
         selectByMouse: true
         background: Rectangle {
+            objectName: field.objectName ? field.objectName + "Background" : ""
             implicitHeight: 40
             radius: Math.min(theme.radius, 8)
             color: win.raised
-            border.color: field.activeFocus ? theme.accent : win.divider
+            border.color: win.divider
             border.width: 1
         }
         Ink {
@@ -647,6 +711,7 @@ ApplicationWindow {
                             required property var modelData
                             readonly property bool outgoing: modelData.mine
                             readonly property var images: modelData.images || []
+                            readonly property var reactions: modelData.reactions || []
                             readonly property string styledBody: modelData.styledText || ""
                             width: messageList.width
                             height: messageBody.height
@@ -721,6 +786,45 @@ ApplicationWindow {
                                     }
                                 }
 
+                                Flow {
+                                    objectName: "messageReactions"
+                                    visible: win.showReactions && messageRow.reactions.length > 0
+                                    width: messageRow.width * 0.86
+                                    x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
+                                    layoutDirection: messageRow.outgoing ? Qt.RightToLeft : Qt.LeftToRight
+                                    spacing: 4
+                                    Accessible.name: qsTr("Reactions")
+                                    Accessible.role: Accessible.Grouping
+
+                                    Repeater {
+                                        model: win.showReactions ? messageRow.reactions : []
+                                        delegate: Rectangle {
+                                            id: reactionChip
+                                            required property var modelData
+                                            implicitWidth: reactionText.implicitWidth + 12
+                                            implicitHeight: Math.max(19, reactionText.implicitHeight + 4)
+                                            radius: Math.min(theme.radius, 8)
+                                            color: win.raised
+                                            Accessible.name: reactionText.text
+                                            Accessible.role: Accessible.StaticText
+
+                                            Ink {
+                                                id: reactionText
+                                                anchors.centerIn: parent
+                                                font.pixelSize: Math.max(11, win.textSize - 1)
+                                                Accessible.ignored: true
+                                                text: {
+                                                    const reaction = reactionChip.modelData
+                                                    if (reaction.count > 1)
+                                                        return reaction.emoji + " " + reaction.count.toLocaleString(
+                                                            Qt.locale(translator.language), "f", 0)
+                                                    return reaction.emoji
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Ink {
                                     objectName: "messageTimestamp"
                                     width: parent.width
@@ -768,10 +872,11 @@ ApplicationWindow {
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                             background: Rectangle {
+                                objectName: "composerBackground"
                                 color: win.raised
                                 radius: Math.min(theme.radius, 8)
                                 border.width: 1
-                                border.color: composer.activeFocus ? theme.accent : win.divider
+                                border.color: win.divider
                             }
 
                             TextArea {
@@ -849,6 +954,111 @@ ApplicationWindow {
         }
     }
 
+    Window {
+        id: fullImageWindow
+        objectName: "fullImageWindow"
+        transientParent: null
+        screen: win.screen
+        flags: Qt.Window | Qt.FramelessWindowHint
+        visible: false
+        title: qsTr("Image")
+        color: theme.background
+        property bool actualSize: false
+
+        function toggleImageSize() {
+            actualSize = !actualSize
+            fullImageViewport.contentX = (fullImageViewport.contentWidth - fullImageViewport.width) / 2
+            fullImageViewport.contentY = (fullImageViewport.contentHeight - fullImageViewport.height) / 2
+        }
+
+        onClosing: function(event) {
+            if (!win.quitting) {
+                event.accepted = false
+                win.closeImageViewer(true)
+            }
+        }
+
+        Shortcut { sequence: "Escape"; onActivated: win.closeImageViewer(true) }
+        Shortcut { sequence: "Ctrl+W"; onActivated: win.closeImageViewer(true) }
+        Shortcut { sequence: "Ctrl+Q"; onActivated: win.requestQuit() }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: 8
+                spacing: 6
+
+                Item { Layout.fillWidth: true }
+
+                Action {
+                    objectName: "imageSizeButton"
+                    visible: fullImagePhoto.status === Image.Ready
+                    text: fullImageWindow.actualSize ? qsTr("Fit") : qsTr("100%")
+                    onClicked: fullImageWindow.toggleImageSize()
+                }
+
+                Action {
+                    text: "×"
+                    description: qsTr("Back to conversation")
+                    iconSize: win.textSize + 8
+                    onClicked: win.closeImageViewer(true)
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                Flickable {
+                    id: fullImageViewport
+                    anchors.fill: parent
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    contentWidth: Math.max(width, fullImagePhoto.width)
+                    contentHeight: Math.max(height, fullImagePhoto.height)
+                    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                    Image {
+                        id: fullImagePhoto
+                        objectName: "fullImagePhoto"
+                        readonly property real scaleToFit: status === Image.Ready
+                                                           ? Math.min(fullImageViewport.width / sourceSize.width,
+                                                                      fullImageViewport.height / sourceSize.height)
+                                                           : 0
+                        readonly property real displayScale: fullImageWindow.actualSize ? 1 : scaleToFit
+                        x: Math.max(0, (fullImageViewport.width - width) / 2)
+                        y: Math.max(0, (fullImageViewport.height - height) / 2)
+                        width: sourceSize.width * displayScale
+                        height: sourceSize.height * displayScale
+                        source: fullImageWindow.visible ? attachmentImages.fullSource : ""
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        cache: false
+                        Accessible.name: qsTr("Attachment")
+                    }
+                }
+
+                Ink {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    visible: fullImagePhoto.status !== Image.Ready
+                    text: attachmentImages.fullFailed || fullImagePhoto.status === Image.Error
+                          ? qsTr("Image unavailable") : qsTr("Loading image…")
+                    color: win.quiet
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+    }
+
     Popup {
         id: help
         objectName: "help"
@@ -883,7 +1093,8 @@ ApplicationWindow {
                     { key: "Enter", label: qsTr("Send a message") },
                     { key: "Shift+Enter", label: qsTr("New line") },
                     { key: "Ctrl+K", label: qsTr("Find a conversation") },
-                    { key: "Ctrl+R", label: qsTr("Refresh") },
+                    { key: "Ctrl+R", label: qsTr("Toggle reactions") },
+                    { key: "Ctrl+Shift+R", label: qsTr("Refresh") },
                     { key: "Ctrl+T", label: qsTr("Toggle timestamps") },
                     { key: "Esc", label: qsTr("Go back or hide") },
                     { key: "Ctrl+W", label: qsTr("Hide") },

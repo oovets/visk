@@ -1,19 +1,24 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
 #include <QQueue>
 #include <QSet>
 #include <QThreadPool>
 #include <QUrl>
 
+#include <atomic>
 #include <memory>
 
 class Backend;
 class QImage;
+class QNetworkReply;
 class QQuickImageProvider;
 
 class AttachmentImages : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QUrl fullSource READ fullSource NOTIFY fullChanged)
+    Q_PROPERTY(bool fullFailed READ fullFailed NOTIFY fullChanged)
 
 public:
     explicit AttachmentImages(Backend &backend, QObject *parent = nullptr);
@@ -23,9 +28,14 @@ public:
     Q_INVOKABLE void request(const QString &id);
     Q_INVOKABLE QUrl source(const QString &id) const;
     Q_INVOKABLE bool failed(const QString &id) const;
+    QUrl fullSource() const { return m_fullSource; }
+    bool fullFailed() const { return m_fullFailed; }
+    Q_INVOKABLE void openFull(const QString &id);
+    Q_INVOKABLE void closeFull();
 
 signals:
     void changed(const QString &id);
+    void fullChanged();
 
 private:
     struct Cache;
@@ -37,6 +47,11 @@ private:
     void decode(const QString &id, quint64 generation, QByteArray bytes);
     void complete(const QString &id, quint64 generation, QImage image);
     QString key(const QString &id) const;
+    void cancelFull();
+    void startFullRequest();
+    void decodeFull(quint64 revision, QByteArray bytes);
+    void completeFull(quint64 revision, QImage image);
+    void failFull();
 
     Backend &m_backend;
     const std::shared_ptr<Cache> m_cache;
@@ -47,5 +62,11 @@ private:
     QSet<QString> m_failures;
     quint64 m_generation = 0;
     int m_active = 0;
+    QPointer<QNetworkReply> m_fullReply;
+    QString m_fullId;
+    QUrl m_fullSource;
+    std::atomic<quint64> m_fullRevision{0};
+    quint64 m_fullDecodingRevision = 0;
+    bool m_fullFailed = false;
     QThreadPool m_workers;
 };

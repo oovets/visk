@@ -1,5 +1,7 @@
 {
+  "100%": "100%",
   "Attachment": "Attachment",
+  "Back to conversation": "Back to conversation",
   "BlueBubbles rejected the password.": "BlueBubbles rejected the password.",
   "Connect": "Connect",
   "Connect to BlueBubbles": "Connect to BlueBubbles",
@@ -17,9 +19,11 @@
   "Enter a valid http:// or https:// server address.": "Enter a valid http:// or https:// server address.",
   "Enter the BlueBubbles password.": "Enter the BlueBubbles password.",
   "Find a conversation": "Find a conversation",
+  "Fit": "Fit",
   "Go back or hide": "Go back or hide",
   "Hide": "Hide",
   "Hide Visk": "Hide Visk",
+  "Image": "Image",
   "Image unavailable": "Image unavailable",
   "Invalid server address.": "Invalid server address.",
   "Keep writing": "Keep writing",
@@ -37,12 +41,15 @@
   "Password": "Password",
   "Quit": "Quit",
   "Quit Visk": "Quit Visk",
+  "Reactions": "Reactions",
   "Refresh": "Refresh",
   "Send": "Send",
   "Send a message": "Send a message",
   "Server address": "Server address",
   "Show Visk": "Show Visk",
+  "Toggle reactions": "Toggle reactions",
   "Toggle timestamps": "Toggle timestamps",
   "Unknown conversation": "Unknown conversation",
-  "Unread": "Unread"
+  "Unread": "Unread",
+  "View full image": "View full image"
 }

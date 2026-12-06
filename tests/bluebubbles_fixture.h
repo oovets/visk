@@ -73,6 +73,7 @@ public:
     QHash<QString, QJsonArray> history{{chatId, {message("initial", "Hello", 1700000008000LL)}}};
     QHash<QString, int> historyRequests;
     QHash<QString, QByteArray> attachmentBodies;
+    QHash<QString, QByteArray> fullAttachmentBodies;
     QHash<QString, int> attachmentRequests;
     QUrlQuery attachmentQuery;
     QJsonArray recentMessages;
@@ -228,8 +229,10 @@ private:
             const auto id = path.sliced(attachmentPrefix.size(), path.size() - attachmentPrefix.size() - downloadSuffix.size());
             ++attachmentRequests[id];
             attachmentQuery = query;
-            if (attachmentBodies.contains(id))
-                answer(socket, attachmentBodies.value(id), "200 OK", "image/png");
+            const auto &bodies = query.hasQueryItem("width") || !fullAttachmentBodies.contains(id)
+                ? attachmentBodies : fullAttachmentBodies;
+            if (bodies.contains(id))
+                answer(socket, bodies.value(id), "200 OK", "image/png");
             else
                 answer(socket, "{}", "404 Not Found");
         } else if (path == "/api/v1/message/text" && method == "POST") {

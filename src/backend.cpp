@@ -27,6 +27,7 @@ constexpr qint64 recentSyncOverlap = 60000;
 constexpr qint64 initialRecentWindow = 24 * 60 * 60 * 1000;
 constexpr qint64 responseLimit = 16 * 1024 * 1024;
 constexpr qint64 imageDownloadLimit = 8 * 1024 * 1024;
+constexpr qint64 fullImageDownloadLimit = 48 * 1024 * 1024;
 constexpr int imageDownloadWidth = 800;
 
 int httpStatus(const QNetworkReply *reply) {
@@ -281,6 +282,7 @@ void Backend::openChat(const QString &id) {
     m_chatId = id;
     m_chatTitle = chatName(chat->details);
     m_messageData.clear();
+    m_tapbacks.clear();
     const auto latestId = chat->latest.value("guid").toString();
     if (!latestId.isEmpty() && !isReaction(chat->latest))
         m_messageData.insert(latestId, {chat->latest, chat->activity});
@@ -298,6 +300,7 @@ void Backend::closeChat() {
     m_chatId.clear();
     m_chatTitle.clear();
     m_messageData.clear();
+    m_tapbacks.clear();
     m_messages.clear();
     m_loadingHistory = false;
     m_reloadHistory = false;
@@ -342,6 +345,17 @@ bool Backend::openLink(const QString &url) const {
 }
 
 bool Backend::fetchImage(const QString &id, std::function<void(QByteArray)> finished) {
+    return fetchAttachmentImage(id, imageDownloadWidth, imageDownloadLimit, std::move(finished)) != nullptr;
+}
+
+QNetworkReply *Backend::fetchFullImage(const QString &id, std::function<void(QByteArray)> finished) {
+    // Omit resizing so BlueBubbles keeps the full dimensions while still
+    // converting formats such as HEIC that Qt may not be able to display.
+    return fetchAttachmentImage(id, 0, fullImageDownloadLimit, std::move(finished));
+}
+
+QNetworkReply *Backend::fetchAttachmentImage(const QString &id, int width, qint64 sizeLimit,
+                                           std::function<void(QByteArray)> finished) {
     const auto belongsToChat = [&](const Message &message) {
         const auto attachments = message.data.value("attachments").toArray();
         return std::any_of(attachments.cbegin(), attachments.cend(), [&](const QJsonValue &value) {
@@ -350,26 +364,29 @@ bool Backend::fetchImage(const QString &id, std::function<void(QByteArray)> fini
         });
     };
     if (!configured() || !std::any_of(m_messageData.cbegin(), m_messageData.cend(), belongsToChat))
-        return false;
+        return nullptr;
 
     const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
     auto url = endpoint("/api/v1/attachment/" + encodedId + "/download");
-    QUrlQuery query(url);
-    query.addQueryItem("width", QString::number(imageDownloadWidth));
-    url.setQuery(query);
-    auto *reply = request(url, "GET", {}, {}, requestTimeout, [finished = std::move(finished)](QNetworkReply *reply) {
-        finished(succeeded(reply) && reply->bytesAvailable() <= imageDownloadLimit ? reply->readAll() : QByteArray());
-    });
-    reply->setReadBufferSize(imageDownloadLimit + 1);
-    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
-        if (reply->bytesAvailable() > imageDownloadLimit)
+    if (width > 0) {
+        QUrlQuery query(url);
+        query.addQueryItem("width", QString::number(width));
+        url.setQuery(query);
+    }
+    auto *reply = request(url, "GET", {}, {}, requestTimeout,
+                          [sizeLimit, finished = std::move(finished)](QNetworkReply *reply) {
+        finished(succeeded(reply) && reply->bytesAvailable() <= sizeLimit ? reply->readAll() : QByteArray());
+    }, sizeLimit);
+    reply->setReadBufferSize(sizeLimit + 1);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply, sizeLimit] {
+        if (reply->bytesAvailable() > sizeLimit)
             reply->abort();
     });
-    return true;
+    return reply;
 }
 
 QNetworkReply *Backend::request(const QUrl &url, const QByteArray &method, const QByteArray &body,
-                               const QByteArray &contentType, int timeout, ReplyHandler handler) {
+                               const QByteArray &contentType, int timeout, ReplyHandler handler, qint64 sizeLimit) {
     QNetworkRequest req(url);
     req.setTransferTimeout(timeout);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
@@ -385,8 +402,9 @@ QNetworkReply *Backend::request(const QUrl &url, const QByteArray &method, const
     }
 
     m_requests.insert(reply);
-    connect(reply, &QNetworkReply::downloadProgress, this, [reply](qint64 received, qint64) {
-        if (received > responseLimit)
+    const auto limit = sizeLimit > 0 ? sizeLimit : responseLimit;
+    connect(reply, &QNetworkReply::downloadProgress, this, [reply, limit](qint64 received, qint64) {
+        if (received > limit)
             reply->abort();
     });
     if (qEnvironmentVariable("BB_INSECURE_TLS") == "1") {
@@ -437,7 +455,8 @@ void Backend::loadChats() {
                 Chat entry = {data, data.value("lastMessage").toObject(), 0, order++};
                 const auto existing = m_chatData.constFind(id);
                 if (existing != m_chatData.cend() &&
-                    (existing->activity > revision || createdAt(existing->latest) > createdAt(entry.latest))) {
+                    (isReaction(entry.latest) || existing->activity > revision
+                     || createdAt(existing->latest) > createdAt(entry.latest))) {
                     entry.latest = existing->latest;
                     entry.activity = existing->activity;
                 }
@@ -542,7 +561,15 @@ void Backend::loadMessages(bool reportErrors) {
         } else {
             QJsonObject latest;
             bool unreadChanged = false;
-            for (const auto &value : results.toArray()) {
+            const auto rows = results.toArray();
+            // BlueBubbles returns a newest-first page. Fold tapbacks oldest
+            // first even when their timestamp and row ID are unavailable.
+            for (auto i = rows.size(); i > 0; --i) {
+                const auto message = rows.at(i - 1).toObject();
+                if (isReaction(message))
+                    m_tapbacks.apply(message, revision);
+            }
+            for (const auto &value : rows) {
                 auto message = value.toObject();
                 const auto id = message.value("guid").toString();
                 if (id.isEmpty() || isReaction(message))
@@ -609,10 +636,20 @@ void Backend::loadRecentMessages() {
             return;
 
         m_lastRecentSync = requestedAt;
-        for (const auto &value : messages.toArray()) {
-            const auto message = value.toObject();
-            receiveRoutedMessage(message, revision, createdAt(message) > m_unreadSince);
+        const auto rows = messages.toArray();
+        bool tapbacksChanged = false;
+        for (auto i = rows.size(); i > 0; --i) {
+            const auto message = rows.at(i - 1).toObject();
+            if (isReaction(message))
+                tapbacksChanged |= receiveRoutedMessage(message, revision, false);
         }
+        for (const auto &value : rows) {
+            const auto message = value.toObject();
+            if (!isReaction(message))
+                receiveRoutedMessage(message, revision, createdAt(message) > m_unreadSince);
+        }
+        if (tapbacksChanged)
+            rebuildMessages();
     });
 }
 
@@ -826,7 +863,7 @@ void Backend::rebuildChats() {
         chats.append(QVariantMap{
             {"id", id},
             {"title", chatName(entry.details)},
-            {"preview", messageText(entry.latest)},
+            {"preview", isReaction(entry.latest) ? QString{} : messageText(entry.latest)},
             {"service", service == "SMS" || service == "RCS" ? service : QString()},
             {"unread", unread},
         });
@@ -874,6 +911,7 @@ void Backend::rebuildMessages() {
             {"text", text},
             {"styledText", MessageLinks::styledText(text)},
             {"images", images},
+            {"reactions", m_tapbacks.forMessage(message.value("guid").toString())},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
@@ -910,19 +948,27 @@ QString Backend::resolveEventChat(const QString &id) const {
     return match.isEmpty() ? id : match;
 }
 
-void Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread) {
+bool Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread, bool live) {
     auto destinations = message.value("chats").toArray();
     if (const auto id = message.value("chatGuid").toString(); !id.isEmpty())
         destinations.append(QJsonObject{{"guid", id}});
     QSet<QString> delivered;
+    bool tapbacksChanged = false;
+    const bool tapback = isReaction(message);
     for (const auto &value : destinations) {
         const auto details = value.toObject();
         const auto id = resolveEventChat(details.value("guid").toString());
         if (!id.isEmpty() && !delivered.contains(id)) {
             delivered.insert(id);
-            receiveMessage(message, id, revision, details, mayMarkUnread);
+            if (tapback) {
+                if (id == m_chatId)
+                    tapbacksChanged |= m_tapbacks.apply(message, live ? ++m_activity : revision, live);
+            } else {
+                receiveMessage(message, id, revision, details, mayMarkUnread);
+            }
         }
     }
+    return tapbacksChanged;
 }
 
 void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
@@ -1058,7 +1104,8 @@ void Backend::handleFeedPacket(const QByteArray &packet) {
         const auto event = QJsonDocument::fromJson(packet.mid(2)).array();
         if (event.size() < 2 || (event.first() != "new-message" && event.first() != "updated-message"))
             return;
-        receiveRoutedMessage(event.at(1).toObject(), m_activity, event.first() == "new-message");
+        if (receiveRoutedMessage(event.at(1).toObject(), m_activity, event.first() == "new-message", true))
+            rebuildMessages();
     }
 }
 

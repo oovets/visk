@@ -1,5 +1,7 @@
 {
+  "100%": "100 %",
   "Attachment": "Bilaga",
+  "Back to conversation": "Tillbaka till konversationen",
   "BlueBubbles rejected the password.": "BlueBubbles avvisade lösenordet.",
   "Connect": "Anslut",
   "Connect to BlueBubbles": "Anslut till BlueBubbles",
@@ -17,9 +19,11 @@
   "Enter a valid http:// or https:// server address.": "Ange en giltig serveradress som börjar med http:// eller https://.",
   "Enter the BlueBubbles password.": "Ange ditt BlueBubbles-lösenord.",
   "Find a conversation": "Hitta en konversation",
+  "Fit": "Anpassa",
   "Go back or hide": "Gå tillbaka eller dölj",
   "Hide": "Dölj",
   "Hide Visk": "Dölj Visk",
+  "Image": "Bild",
   "Image unavailable": "Bilden kan inte visas",
   "Invalid server address.": "Ogiltig serveradress.",
   "Keep writing": "Behåll utkast",
@@ -37,12 +41,15 @@
   "Password": "Lösenord",
   "Quit": "Avsluta",
   "Quit Visk": "Avsluta Visk",
+  "Reactions": "Reaktioner",
   "Refresh": "Uppdatera",
   "Send": "Skicka",
   "Send a message": "Skicka ett meddelande",
   "Server address": "Serveradress",
   "Show Visk": "Visa Visk",
+  "Toggle reactions": "Visa eller dölj reaktioner",
   "Toggle timestamps": "Visa eller dölj tidsstämplar",
   "Unknown conversation": "Okänd konversation",
-  "Unread": "Oläst"
+  "Unread": "Oläst",
+  "View full image": "Visa hela bilden"
 }

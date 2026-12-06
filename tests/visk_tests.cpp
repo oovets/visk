@@ -41,14 +41,23 @@ public slots:
     void record(const QUrl &url) { opened = url; }
 };
 
-QByteArray samplePng() {
-    QImage image(64, 40, QImage::Format_RGB32);
+QByteArray samplePng(int width = 64, int height = 40) {
+    QImage image(width, height, QImage::Format_RGB32);
     image.fill(QColor("#795dd7"));
     QByteArray bytes;
     QBuffer buffer(&bytes);
     if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
         return {};
     return bytes;
+}
+
+QJsonObject tapback(const QString &id, QJsonValue type, const QString &actor, qint64 time) {
+    auto message = BlueBubblesFixture::message(id, "Reaction text", time);
+    message.insert("chatGuid", BlueBubblesFixture::chatId);
+    message.insert("associatedMessageGuid", "p:0/initial");
+    message.insert("associatedMessageType", type);
+    message.insert("handle", QJsonObject{{"address", actor}});
+    return message;
 }
 
 bool write(const QString &path, const QByteArray &contents) {
@@ -260,6 +269,8 @@ private slots:
         QVERIFY(!png.isEmpty());
         server.attachmentBodies.insert("at_photo_one", png);
         server.attachmentBodies.insert("at_photo_two", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"/>");
+        server.fullAttachmentBodies.insert("at_photo_one", samplePng(1280, 800));
+        QVERIFY(!server.fullAttachmentBodies.value("at_photo_one").isEmpty());
         QVERIFY(server.listen(QHostAddress::LocalHost));
 
         Backend backend;
@@ -285,6 +296,24 @@ private slots:
         QCOMPARE(server.attachmentQuery.queryItemValue("guid", QUrl::FullyDecoded), QString(BlueBubblesFixture::password));
         QCOMPARE(server.attachmentQuery.queryItemValue("width"), QString("800"));
 
+        images.openFull("at_photo_one");
+        QTRY_VERIFY(!images.fullSource().isEmpty());
+        QCOMPARE(server.attachmentRequests.value("at_photo_one"), 2);
+        QCOMPARE(server.attachmentQuery.queryItemValue("guid", QUrl::FullyDecoded), QString(BlueBubblesFixture::password));
+        QVERIFY(!server.attachmentQuery.hasQueryItem("width"));
+        QVERIFY(!server.attachmentQuery.hasQueryItem("height"));
+        QVERIFY(!server.attachmentQuery.hasQueryItem("original"));
+        std::unique_ptr<QQuickImageProvider> provider(images.createProvider());
+        const auto fullKey = images.fullSource().path().mid(1);
+        QSize fullSize;
+        const auto original = provider->requestImage(fullKey, &fullSize, QSize(64, 40));
+        QCOMPARE(original.size(), QSize(1280, 800));
+        QCOMPARE(fullSize, QSize(1280, 800));
+        images.closeFull();
+        QVERIFY(images.fullSource().isEmpty());
+        QVERIFY(provider->requestImage(fullKey, nullptr, {}).isNull());
+        QVERIFY(!images.source("at_photo_one").isEmpty());
+
         images.request("at_photo_two");
         QTRY_VERIFY(images.failed("at_photo_two"));
         QVERIFY(images.source("at_photo_two").isEmpty());
@@ -303,6 +332,56 @@ private slots:
         QVERIFY(text.contains("<br"));
         QVERIFY(text.contains("href=\"https://www.example.invalid\"")
                 || text.contains("href=\"https://www.example.invalid/\""));
+    }
+
+    void backendFoldsTapbacksAcrossHistoryAndLiveEvents() {
+        BlueBubblesFixture server;
+        const QString chat = BlueBubblesFixture::chatId;
+        const QString alice = "alice@example.invalid";
+        const QString bob = "bob@example.invalid";
+        const auto thumbsAlice = tapback("thumbs-alice", 2001, alice, 1700000010100LL);
+        const auto thumbsBob = tapback("thumbs-bob", "like", bob, 1700000010200LL);
+        auto ownHeart = tapback("heart-mine", 2000, {}, 1700000010300LL);
+        ownHeart.insert("isFromMe", true);
+        const auto initial = server.history.value(chat).first();
+        server.history[chat] = {thumbsBob, initial, ownHeart, thumbsAlice};
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && backend.chats().size() == 1);
+        backend.openChat(chat);
+        const auto counts = [&] {
+            QHash<QString, int> result;
+            if (!backend.messages().isEmpty()) {
+                for (const auto &value : backend.messages().first().toMap().value("reactions").toList()) {
+                    const auto chip = value.toMap();
+                    result.insert(chip.value("emoji").toString(), chip.value("count").toInt());
+                }
+            }
+            return result;
+        };
+        QTRY_COMPARE(counts(), (QHash<QString, int>{{"👍", 2}, {"❤️", 1}}));
+        QCOMPARE(backend.messages().size(), 1);
+        QCOMPARE(backend.messages().first().toMap().value("id").toString(), QString("initial"));
+
+        server.publish(tapback("laugh-bob", "laugh", bob, 1700000010400LL), "updated-message");
+        QTRY_COMPARE(counts(), (QHash<QString, int>{{"👍", 1}, {"❤️", 1}, {"😂", 1}}));
+        server.publish(tapback("remove-alice", "3001", alice, 1700000010500LL), "updated-message");
+        QTRY_COMPARE(counts(), (QHash<QString, int>{{"❤️", 1}, {"😂", 1}}));
+        server.publish(thumbsAlice);
+        QTRY_COMPARE(server.pongs, 3);
+        QCOMPARE(counts(), (QHash<QString, int>{{"❤️", 1}, {"😂", 1}}));
+        QVERIFY(!chatRow(backend, chat).value("unread").toBool());
+
+        backend.refresh();
+        QTRY_VERIFY(!backend.loading());
+        QCOMPARE(counts(), (QHash<QString, int>{{"❤️", 1}, {"😂", 1}}));
+        auto custom = tapback("custom-alice", 2006, alice, 1700000010600LL);
+        custom.insert("associatedMessageEmoji", "🫶");
+        server.publish(custom);
+        QTRY_COMPARE(counts(), (QHash<QString, int>{{"❤️", 1}, {"😂", 1}, {"🫶", 1}}));
+        QCOMPARE(backend.messages().size(), 1);
     }
 
     void backendTracksUnreadWhileHidden() {
@@ -828,9 +907,13 @@ private slots:
         const QString link = "https://example.invalid/page?q=one&next=two";
         auto withPhoto = BlueBubblesFixture::message("initial", link, 1700000008000LL);
         withPhoto.insert("attachments", QJsonArray{QJsonObject{{"guid", "at_inline"}, {"mimeType", "image/png"}}});
-        server.history[BlueBubblesFixture::chatId] = {withPhoto};
+        server.history[BlueBubblesFixture::chatId] = {
+            withPhoto, tapback("photo-reaction", 2001, "viewer@example.invalid", 1700000009000LL),
+        };
         server.attachmentBodies.insert("at_inline", samplePng());
+        server.fullAttachmentBodies.insert("at_inline", samplePng(1280, 800));
         QVERIFY(!server.attachmentBodies.value("at_inline").isEmpty());
+        QVERIFY(!server.fullAttachmentBodies.value("at_inline").isEmpty());
         QVERIFY(server.listen(QHostAddress::LocalHost));
 
         QQmlApplicationEngine engine;
@@ -860,6 +943,17 @@ private slots:
         QVERIFY(password && password->isVisible());
         QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
         QTRY_VERIFY(backend.chats().size() == 1 && backend.live() && !backend.loading());
+        const auto frameColor = [&window](const QString &name) {
+            const auto *background = item(window->contentItem(), name);
+            const auto *border = background ? background->property("border").value<QObject *>() : nullptr;
+            return border ? border->property("color").value<QColor>() : QColor();
+        };
+        const auto neutralFrame = window->property("divider").value<QColor>();
+        auto *search = item(window->contentItem(), "chatSearch");
+        QVERIFY(search && neutralFrame.isValid());
+        QTRY_VERIFY(search->hasActiveFocus());
+        QCOMPARE(frameColor("chatSearchBackground"), neutralFrame);
+        QVERIFY(search->property("cursorVisible").toBool());
         auto *list = item(window->contentItem(), "chatList");
         QTRY_VERIFY(list && list->isVisible());
         QTRY_VERIFY(list->property("currentItem").value<QQuickItem *>());
@@ -871,6 +965,8 @@ private slots:
         auto *composer = item(window->contentItem(), "composer");
         QVERIFY(composer && composer->isVisible());
         QTRY_VERIFY(composer->hasActiveFocus());
+        QCOMPARE(frameColor("composerBackground"), neutralFrame);
+        QVERIFY(composer->property("cursorVisible").toBool());
         QTRY_VERIFY(item(window->contentItem(), "inlineMessageImage"));
         QTRY_COMPARE(item(window->contentItem(), "inlineMessageImage")->property("status").toInt(), 1);
         QVERIFY(item(window->contentItem(), "inlineMessageImage")->isVisible());
@@ -883,6 +979,35 @@ private slots:
         const QPointF linkPosition(12, body->property("font").value<QFont>().pixelSize() / 2.0);
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, body->mapToScene(linkPosition).toPoint());
         QTRY_COMPARE(browser.opened, QUrl(link));
+
+        const auto *thumbnail = item(window->contentItem(), "inlineMessageImage");
+        QVERIFY(thumbnail);
+        const auto thumbnailCenter = QPointF(thumbnail->width() / 2, thumbnail->height() / 2);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, thumbnail->mapToScene(thumbnailCenter).toPoint());
+        auto *viewer = window->findChild<QQuickWindow *>("fullImageWindow");
+        QVERIFY(viewer);
+        QTRY_VERIFY(viewer->isVisible() && !window->isVisible());
+        auto *photo = item(viewer->contentItem(), "fullImagePhoto");
+        QVERIFY(photo);
+        QTRY_COMPARE(photo->property("status").toInt(), 1);
+        QCOMPARE(photo->property("sourceSize").toSize(), QSize(1280, 800));
+        auto *sizeButton = item(viewer->contentItem(), "imageSizeButton");
+        QVERIFY(sizeButton && sizeButton->isVisible());
+        const auto sizeButtonCenter = QPointF(sizeButton->width() / 2, sizeButton->height() / 2);
+        QTest::mouseClick(viewer, Qt::LeftButton, Qt::NoModifier, sizeButton->mapToScene(sizeButtonCenter).toPoint());
+        QTRY_COMPARE(photo->size(), QSizeF(1280, 800));
+        QTest::keyClick(viewer, Qt::Key_Escape);
+        QTRY_VERIFY(!viewer->isVisible() && window->isVisible());
+        QVERIFY(attachmentImages.fullSource().isEmpty());
+        QTRY_VERIFY(composer->hasActiveFocus());
+
+        QTRY_VERIFY(item(window->contentItem(), "messageReactions"));
+        auto *reactions = item(window->contentItem(), "messageReactions");
+        QTRY_VERIFY(reactions->isVisible());
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+        QTRY_VERIFY(!reactions->isVisible());
+        QTest::keyClick(window, Qt::Key_R, Qt::ControlModifier);
+        QTRY_VERIFY(reactions->isVisible());
 
         const auto timestampVisible = [&] {
             const auto *timestamp = item(window->contentItem(), "messageTimestamp");

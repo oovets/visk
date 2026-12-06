@@ -1,5 +1,7 @@
 {
+  "100%": "100 %",
   "Attachment": "Vedhæftet fil",
+  "Back to conversation": "Tilbage til samtalen",
   "BlueBubbles rejected the password.": "BlueBubbles afviste adgangskoden.",
   "Connect": "Forbind",
   "Connect to BlueBubbles": "Forbind til BlueBubbles",
@@ -17,9 +19,11 @@
   "Enter a valid http:// or https:// server address.": "Indtast en gyldig serveradresse, der begynder med http:// eller https://.",
   "Enter the BlueBubbles password.": "Indtast adgangskoden til BlueBubbles.",
   "Find a conversation": "Find en samtale",
+  "Fit": "Tilpas",
   "Go back or hide": "Gå tilbage eller skjul",
   "Hide": "Skjul",
   "Hide Visk": "Skjul Visk",
+  "Image": "Billede",
   "Image unavailable": "Billedet kan ikke vises",
   "Invalid server address.": "Ugyldig serveradresse.",
   "Keep writing": "Behold kladder",
@@ -37,12 +41,15 @@
   "Password": "Adgangskode",
   "Quit": "Afslut",
   "Quit Visk": "Afslut Visk",
+  "Reactions": "Reaktioner",
   "Refresh": "Opdater",
   "Send": "Send",
   "Send a message": "Send en besked",
   "Server address": "Serveradresse",
   "Show Visk": "Vis Visk",
+  "Toggle reactions": "Vis eller skjul reaktioner",
   "Toggle timestamps": "Vis eller skjul tidsstempler",
   "Unknown conversation": "Ukendt samtale",
-  "Unread": "Ulæst"
+  "Unread": "Ulæst",
+  "View full image": "Vis hele billedet"
 }

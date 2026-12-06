@@ -6,7 +6,7 @@
 #include <QCache>
 #include <QImageReader>
 #include <QMutex>
-#include <QPointer>
+#include <QNetworkReply>
 #include <QQuickImageProvider>
 
 #include <utility>
@@ -15,16 +15,21 @@ namespace {
 
 constexpr qsizetype cacheBytes = 24 * 1024 * 1024;
 constexpr qsizetype maxEncodedBytes = 12 * 1024 * 1024;
-constexpr qint64 maxPixels = 26000000;
+constexpr qsizetype maxFullEncodedBytes = 48 * 1024 * 1024;
+constexpr qsizetype maxFullDecodedBytes = 256 * 1024 * 1024;
+constexpr qint64 maxThumbnailSourcePixels = 26000000;
+constexpr qint64 maxFullPixels = 50000000;
 constexpr int maxDimension = 16384;
 constexpr int thumbnailEdge = 640;
 constexpr int maxActive = 3;
 constexpr int maxQueued = 32;
 constexpr int maxFailures = 128;
 
-bool boundedSize(const QSize &size) {
+enum class DecodeSize { Thumbnail, Full };
+
+bool boundedSize(const QSize &size, qint64 pixelLimit) {
     return !size.isEmpty() && size.width() <= maxDimension && size.height() <= maxDimension
-        && qint64(size.width()) * size.height() <= maxPixels;
+        && qint64(size.width()) * size.height() <= pixelLimit;
 }
 
 QSize thumbnailSize(const QSize &size) {
@@ -33,7 +38,7 @@ QSize thumbnailSize(const QSize &size) {
     return size.scaled(thumbnailEdge, thumbnailEdge, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
 }
 
-QImage thumbnail(const QByteArray &bytes) {
+QImage decodeRaster(const QByteArray &bytes, DecodeSize output) {
     QBuffer buffer;
     buffer.setData(bytes);
     buffer.open(QIODevice::ReadOnly);
@@ -49,16 +54,22 @@ QImage thumbnail(const QByteArray &bytes) {
     QImageReader reader(&buffer, format);
     reader.setAutoDetectImageFormat(false);
     reader.setAutoTransform(true);
+    const auto pixelLimit = output == DecodeSize::Full ? maxFullPixels : maxThumbnailSourcePixels;
     const auto dimensions = reader.size();
-    if (!boundedSize(dimensions))
+    if (!boundedSize(dimensions, pixelLimit))
         return {};
-    const auto target = thumbnailSize(dimensions);
-    if (target != dimensions)
-        reader.setScaledSize(target);
+    if (output == DecodeSize::Thumbnail) {
+        const auto target = thumbnailSize(dimensions);
+        if (target != dimensions)
+            reader.setScaledSize(target);
+    }
 
     auto image = reader.read();
-    if (image.isNull() || !boundedSize(image.size()))
+    if (image.isNull() || !boundedSize(image.size(), pixelLimit))
         return {};
+    if (output == DecodeSize::Full)
+        return image.sizeInBytes() <= maxFullDecodedBytes ? image : QImage();
+
     const auto outputSize = thumbnailSize(image.size());
     if (outputSize != image.size())
         image = image.scaled(outputSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
@@ -70,6 +81,8 @@ QImage thumbnail(const QByteArray &bytes) {
 struct AttachmentImages::Cache {
     QMutex mutex;
     QCache<QString, QImage> images{cacheBytes};
+    QString fullKey;
+    QImage fullImage;
 };
 
 class AttachmentImages::Provider : public QQuickImageProvider {
@@ -78,14 +91,17 @@ public:
 
     QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override {
         QImage image;
+        const bool full = id.startsWith("full/");
         {
             QMutexLocker lock(&m_cache->mutex);
-            if (const auto *cached = m_cache->images.object(id))
+            if (full && id == m_cache->fullKey)
+                image = m_cache->fullImage;
+            else if (const auto *cached = m_cache->images.object(id))
                 image = *cached;
         }
         if (size)
             *size = image.size();
-        if (!image.isNull() && !requestedSize.isEmpty()
+        if (!full && !image.isNull() && !requestedSize.isEmpty()
             && (image.width() > requestedSize.width() || image.height() > requestedSize.height())) {
             return image.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         }
@@ -109,10 +125,12 @@ AttachmentImages::AttachmentImages(Backend &backend, QObject *parent)
         discardQueued();
         m_failureOrder.clear();
         m_failures.clear();
+        closeFull();
     });
 }
 
 AttachmentImages::~AttachmentImages() {
+    cancelFull();
     // The worker posts back to this object, so join it before QObject teardown.
     m_workers.clear();
     m_workers.waitForDone();
@@ -156,6 +174,8 @@ void AttachmentImages::reset() {
     m_failureOrder.clear();
     m_failures.clear();
     m_workers.clear();
+    m_fullDecodingRevision = 0;
+    closeFull();
     QMutexLocker lock(&m_cache->mutex);
     m_cache->images.clear();
 }
@@ -187,7 +207,7 @@ void AttachmentImages::startQueued() {
 
 void AttachmentImages::decode(const QString &id, quint64 generation, QByteArray bytes) {
     m_workers.start([this, id, generation, bytes = std::move(bytes)] {
-        auto image = thumbnail(bytes);
+        auto image = decodeRaster(bytes, DecodeSize::Thumbnail);
         QMetaObject::invokeMethod(this, [this, id, generation, image = std::move(image)]() mutable {
             complete(id, generation, std::move(image));
         }, Qt::QueuedConnection);
@@ -216,4 +236,96 @@ void AttachmentImages::complete(const QString &id, quint64 generation, QImage im
 QString AttachmentImages::key(const QString &id) const {
     // Keep the provider URL independent of attachment syntax and account changes.
     return QString::number(m_generation) + '/' + QString::fromLatin1(id.toUtf8().toHex());
+}
+
+void AttachmentImages::openFull(const QString &id) {
+    if (id.isEmpty() || id.size() > 512) {
+        closeFull();
+        return;
+    }
+    if (id == m_fullId && !m_fullFailed)
+        return;
+
+    cancelFull();
+    m_fullId = id;
+    emit fullChanged();
+    startFullRequest();
+}
+
+void AttachmentImages::closeFull() {
+    if (m_fullId.isEmpty())
+        return;
+    m_fullId.clear();
+    cancelFull();
+    emit fullChanged();
+}
+
+void AttachmentImages::cancelFull() {
+    ++m_fullRevision;
+    if (const auto reply = std::exchange(m_fullReply, {}))
+        reply->abort();
+    m_fullSource = QUrl();
+    m_fullFailed = false;
+    QMutexLocker lock(&m_cache->mutex);
+    m_cache->fullImage = QImage();
+    m_cache->fullKey.clear();
+}
+
+void AttachmentImages::startFullRequest() {
+    if (m_fullId.isEmpty() || m_fullReply || m_fullDecodingRevision != 0)
+        return;
+    const auto revision = m_fullRevision.load();
+    m_fullReply = m_backend.fetchFullImage(m_fullId, [guard = QPointer<AttachmentImages>(this), revision](QByteArray bytes) {
+        if (!guard || revision != guard->m_fullRevision)
+            return;
+        guard->m_fullReply.clear();
+        if (bytes.isEmpty() || bytes.size() > maxFullEncodedBytes)
+            guard->failFull();
+        else
+            guard->decodeFull(revision, std::move(bytes));
+    });
+    if (!m_fullReply)
+        failFull();
+}
+
+void AttachmentImages::decodeFull(quint64 revision, QByteArray bytes) {
+    m_fullDecodingRevision = revision;
+    m_workers.start([this, revision, bytes = std::move(bytes)] {
+        QImage image;
+        if (revision == m_fullRevision.load())
+            image = decodeRaster(bytes, DecodeSize::Full);
+        if (revision != m_fullRevision.load())
+            image = QImage();
+        QMetaObject::invokeMethod(this, [this, revision, image = std::move(image)]() mutable {
+            completeFull(revision, std::move(image));
+        }, Qt::QueuedConnection);
+    }, 1);
+}
+
+void AttachmentImages::completeFull(quint64 revision, QImage image) {
+    if (m_fullDecodingRevision != revision)
+        return;
+    m_fullDecodingRevision = 0;
+    if (revision != m_fullRevision) {
+        // A superseded decode cannot be interrupted. Start only the current request now.
+        startFullRequest();
+        return;
+    }
+    if (image.isNull()) {
+        failFull();
+        return;
+    }
+    const auto cacheKey = "full/" + QString::number(revision);
+    {
+        QMutexLocker lock(&m_cache->mutex);
+        m_cache->fullKey = cacheKey;
+        m_cache->fullImage = std::move(image);
+    }
+    m_fullSource = QUrl("image://attachments/" + cacheKey);
+    emit fullChanged();
+}
+
+void AttachmentImages::failFull() {
+    m_fullFailed = true;
+    emit fullChanged();
 }
