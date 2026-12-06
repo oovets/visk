@@ -402,6 +402,18 @@ private slots:
         QVERIFY(backend.searchMessages("nowhere").isEmpty());
     }
 
+    void backendRemembersWhetherToShowAvatars() {
+        Backend first;
+        QVERIFY(first.showAvatars());
+        QSignalSpy changed(&first, &Backend::showAvatarsChanged);
+        first.setShowAvatars(false);
+        first.setShowAvatars(false);
+        QCOMPARE(changed.size(), 1);
+        QVERIFY(!Backend().showAvatars());
+        first.setShowAvatars(true);
+        QVERIFY(Backend().showAvatars());
+    }
+
     void backendMarksEveryChatRead() {
         BlueBubblesFixture server;
         const QString other = "iMessage;-;unread@example.invalid";
@@ -2227,6 +2239,17 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(backend.chatId().isEmpty());
         QTRY_VERIFY(item(window->contentItem(), "chatFilter_all"));
+        // Ctrl+Shift+A hides the avatars and shows them again.
+        const auto avatarShown = [&] {
+            const auto *avatar = item(window->contentItem(), "chatRowAvatar", true);
+            return avatar && avatar->isVisible();
+        };
+        QTRY_VERIFY(avatarShown());
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(!avatarShown());
+        QVERIFY(!backend.showAvatars());
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(avatarShown());
         QTRY_VERIFY(list->hasActiveFocus() && !search->isVisible());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

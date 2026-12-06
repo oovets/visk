@@ -80,7 +80,8 @@ It prompts you for any credentials it needs. Get your API ID and hash under
 - Press **Ctrl+F** to find conversations by name. Visk uses contact names from
   BlueBubbles when available, and a dot marks chats with unread messages.
   Each conversation shows when its last message arrived, who wrote it in a
-  group, and whether it came through iMessage or Telegram.
+  group, and whether it came through iMessage or Telegram. Press
+  **Ctrl+Shift+A** to hide or show the avatars; Visk keeps your choice.
 - Use the filters above the conversation list to show **All**, **Unread**, or only
   iMessage or Telegram chats. Questions from the last three days that you have
   not answered appear first under **Needs a reply**.
@@ -145,6 +146,7 @@ Use the full path to the binary if `~/.local/bin` is missing from your session's
 | Ctrl+↑ / Ctrl+↓ | Grow or shrink the window |
 | Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
+| Ctrl+Shift+A | Show or hide avatars, which Visk remembers |
 | Ctrl+Shift+R | Reload the current view |
 | Ctrl+T | Show or hide message timestamps, which start hidden |
 | Esc | Close search, cancel a reply, go back, close the photo viewer or player, or hide Visk |

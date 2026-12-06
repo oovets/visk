@@ -307,6 +307,11 @@ bool chatAliases(QStringView first, QStringView second) {
 
 Backend::Backend(QObject *parent, const QString &telegramProgram)
     : QObject(parent), m_telegram(telegramProgram) {
+    {
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+        settings.setFallbacksEnabled(false);
+        m_showAvatars = settings.value("showAvatars", true).toBool();
+    }
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &Backend::startFeed);
     m_feedDeadline.setSingleShot(true);
@@ -1944,6 +1949,16 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
         sender = chat == m_chatData.cend() ? chatId.section(';', 2) : chatName(*chat);
     emit incomingNotification(chatId, sender.simplified(), body);
     return unreadChanged;
+}
+
+void Backend::setShowAvatars(bool show) {
+    if (show == m_showAvatars)
+        return;
+    m_showAvatars = show;
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    settings.setValue("showAvatars", show);
+    emit showAvatarsChanged();
 }
 
 void Backend::markAllRead() {

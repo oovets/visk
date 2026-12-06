@@ -34,6 +34,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool telegramConnecting READ telegramConnecting NOTIFY telegramChanged)
     Q_PROPERTY(QString telegramError READ telegramError NOTIFY telegramChanged)
     Q_PROPERTY(bool live READ live NOTIFY liveChanged)
+    // Whether conversations show avatars; kept between runs.
+    Q_PROPERTY(bool showAvatars READ showAvatars WRITE setShowAvatars NOTIFY showAvatarsChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr, const QString &telegramProgram = {});
@@ -55,6 +57,8 @@ public:
     bool telegramConnecting() const { return m_telegramConnecting; }
     QString telegramError() const;
     bool live() const;
+    bool showAvatars() const { return m_showAvatars; }
+    void setShowAvatars(bool show);
 
     void setWindowActive(bool active);
     void restoreTelegram();
@@ -95,6 +99,7 @@ signals:
     void configuredChanged();
     void telegramChanged();
     void liveChanged();
+    void showAvatarsChanged();
     void sendFailed(const QString &chatId, const QString &text, const QVariantMap &reply);
     void incomingNotification(const QString &chatId, const QString &title, const QString &body);
 
@@ -240,6 +245,7 @@ private:
     bool m_conversationsVisible = true;
     bool m_feedOpened = false;
     bool m_live = false;
+    bool m_showAvatars = true;
     bool m_telegramAuthorized = false;
     bool m_telegramConnected = false;
     bool m_telegramConnecting = false;

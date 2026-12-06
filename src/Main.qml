@@ -528,6 +528,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.hide() }
     Shortcut { sequence: "Ctrl+T"; enabled: !win.popupOpen; onActivated: win.showTimestamps = !win.showTimestamps }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.popupOpen; onActivated: win.showReactions = !win.showReactions }
+    Shortcut {
+        sequence: "Ctrl+Shift+A"
+        enabled: !win.popupOpen
+        onActivated: backend.showAvatars = !backend.showAvatars
+    }
     Shortcut { sequence: "Ctrl+Up"; enabled: !win.popupOpen; onActivated: win.resizeWindow(1) }
     Shortcut { sequence: "Ctrl+Down"; enabled: !win.popupOpen; onActivated: win.resizeWindow(-1) }
     Shortcut {
@@ -1493,7 +1498,7 @@ ApplicationWindow {
 
             Avatar {
                 objectName: "chatAvatar"
-                visible: win.inChat && !win.splitOpen
+                visible: backend.showAvatars && win.inChat && !win.splitOpen
                 title: backend.chatTitle
                 key: backend.chatId
                 size: Math.max(28, win.textSize + 16)
@@ -1834,6 +1839,8 @@ ApplicationWindow {
                                 spacing: 11
 
                                 Avatar {
+                                    objectName: "chatRowAvatar"
+                                    visible: backend.showAvatars
                                     title: chatRow.modelData.title
                                     key: chatRow.modelData.id
                                     network: chatRow.modelData.network || ""
@@ -2178,6 +2185,7 @@ ApplicationWindow {
                                     spacing: 10
 
                                     Avatar {
+                                        visible: backend.showAvatars
                                         title: card.modelData.title
                                         key: card.modelData.id
                                         network: card.modelData.network || ""
@@ -2796,6 +2804,8 @@ ApplicationWindow {
               run: () => win.showTimestamps = !win.showTimestamps },
             { label: qsTr("Toggle reactions"), key: "Ctrl+R", when: true,
               run: () => win.showReactions = !win.showReactions },
+            { label: backend.showAvatars ? qsTr("Hide avatars") : qsTr("Show avatars"), key: "Ctrl+Shift+A",
+              when: true, run: () => backend.showAvatars = !backend.showAvatars },
             { label: qsTr("Refresh"), key: "Ctrl+Shift+R", when: true, run: () => backend.refresh() },
             { label: qsTr("Connection settings"), when: !backend.sending, run: () => connectionDialog.openProvider(false) },
             { label: qsTr("Keyboard shortcuts"), key: "F1", when: true, run: () => help.open() }
@@ -2924,7 +2934,7 @@ ApplicationWindow {
                         spacing: 10
 
                         Avatar {
-                            visible: paletteRow.modelData.kind === "chat"
+                            visible: backend.showAvatars && paletteRow.modelData.kind === "chat"
                             title: paletteRow.modelData.chat ? paletteRow.modelData.chat.title : ""
                             key: paletteRow.modelData.id || ""
                             size: Math.max(26, win.textSize + 14)
@@ -3048,6 +3058,7 @@ ApplicationWindow {
                     { key: "Ctrl+↑ / ↓", label: qsTr("Resize window") },
                     { key: "Ctrl+D", label: qsTr("Split view") },
                     { key: "Ctrl+R", label: qsTr("Toggle reactions") },
+                    { key: "Ctrl+Shift+A", label: qsTr("Toggle avatars") },
                     { key: "Ctrl+Shift+R", label: qsTr("Refresh") },
                     { key: "Ctrl+T", label: qsTr("Toggle timestamps") },
                     { key: "Esc", label: qsTr("Go back or hide") },
