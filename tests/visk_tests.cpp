@@ -1059,6 +1059,10 @@ private slots:
         QTRY_VERIFY(item(window->contentItem(), "inlineMessageImage"));
         QTRY_COMPARE(item(window->contentItem(), "inlineMessageImage")->property("status").toInt(), 1);
         QVERIFY(item(window->contentItem(), "inlineMessageImage")->isVisible());
+        QCOMPARE(theme.radius(), 0);
+        const auto *bubble = item(window->contentItem(), "messageBubble", true);
+        QVERIFY(bubble);
+        QCOMPARE(bubble->property("radius").toReal(), 8.0);
 
         RecordingUrlHandler browser;
         QDesktopServices::setUrlHandler("https", &browser, "record");

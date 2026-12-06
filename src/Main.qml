@@ -784,12 +784,13 @@ ApplicationWindow {
 
                                 Rectangle {
                                     id: messageBubble
+                                    objectName: "messageBubble"
                                     width: Math.min(messageRow.width * 0.86,
                                                     Math.max(messageRow.images.length ? 248 : 54, bubbleText.implicitWidth + 20))
                                     x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
                                     implicitHeight: bubbleContent.implicitHeight + 15
                                     color: messageRow.outgoing ? win.tint : win.raised
-                                    radius: Math.min(theme.radius, 12)
+                                    radius: Math.max(8, Math.min(theme.radius, 12))
 
                                     Column {
                                         id: bubbleContent
