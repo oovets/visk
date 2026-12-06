@@ -1,0 +1,823 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+import QtQuick.Templates as T
+
+ApplicationWindow {
+    id: win
+    objectName: "viskWindow"
+    width: 366
+    height: 486
+    minimumWidth: 314
+    minimumHeight: 370
+    visible: false
+    title: "Visk"
+    flags: Qt.Window | Qt.FramelessWindowHint
+    color: "transparent"
+
+    Material.theme: theme.light ? Material.Light : Material.Dark
+    Material.accent: theme.accent
+    Material.background: theme.background
+    Material.foreground: theme.foreground
+
+    readonly property bool rightToLeft: Qt.locale(translator.language).textDirection === Qt.RightToLeft
+    readonly property int textSize: theme.textSize
+    readonly property color quiet: blend(theme.foreground, 0.69)
+    readonly property color divider: blend(theme.foreground, 0.15)
+    readonly property color raised: blend(theme.foreground, 0.065)
+    readonly property color hovered: blend(theme.foreground, 0.105)
+    readonly property color tint: blend(theme.accent, 0.18)
+    readonly property bool inChat: backend.chatId !== "" && !setupVisible
+    readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
+    readonly property bool popupOpen: help.opened || discardDialog.opened
+    property bool editingConnection: false
+    property bool discardApproved: false
+    property var drafts: Object.create(null)
+    property string lastDraftChat: ""
+    property string displayedChat: ""
+    property string submittedChat: ""
+    property string submittedText: ""
+
+    function blend(color, opacity) {
+        const base = theme.background
+        return Qt.rgba(base.r * (1 - opacity) + color.r * opacity,
+                       base.g * (1 - opacity) + color.g * opacity,
+                       base.b * (1 - opacity) + color.b * opacity, 1)
+    }
+
+    function focusPage() {
+        if (win.inChat)
+            composer.forceActiveFocus()
+        else if (win.setupVisible)
+            serverUrl.forceActiveFocus()
+        else
+            search.forceActiveFocus()
+    }
+
+    function showChat(id) {
+        backend.openChat(id)
+        win.focusPage()
+    }
+
+    function showList() {
+        win.editingConnection = false
+        backend.closeChat()
+        win.focusPage()
+    }
+
+    function showSetup() {
+        serverUrl.text = connection.serverUrl
+        password.text = ""
+        win.editingConnection = true
+        win.focusPage()
+    }
+
+    function sendDraft() {
+        if (!win.inChat || backend.sending || !composer.text.trim())
+            return
+        win.submittedChat = backend.chatId
+        win.submittedText = composer.text
+        backend.send(composer.text)
+    }
+
+    function acceptSetup() {
+        if (serverUrl.text.trim() && password.text && !connection.busy)
+            connection.save(serverUrl.text.trim(), password.text)
+    }
+
+    function hasDrafts() {
+        return Object.keys(win.drafts).some(id => win.drafts[id].trim() !== "")
+    }
+
+    onClosing: function(event) {
+        if (backend.sending) {
+            event.accepted = false
+            return
+        }
+        if (!win.discardApproved && win.hasDrafts()) {
+            event.accepted = false
+            discardDialog.open()
+        }
+    }
+
+    onVisibleChanged: if (visible) Qt.callLater(win.focusPage)
+    onInChatChanged: Qt.callLater(win.focusPage)
+    onSetupVisibleChanged: Qt.callLater(win.focusPage)
+
+    Connections {
+        target: backend
+
+        function onChatChanged() {
+            if (win.displayedChat === backend.chatId)
+                return
+            win.displayedChat = backend.chatId
+            composer.text = win.drafts[backend.chatId] || ""
+            messageList.positionViewAtBeginning()
+        }
+
+        function onSendFinished(success) {
+            if (success && win.drafts[win.submittedChat] === win.submittedText) {
+                delete win.drafts[win.submittedChat]
+                if (win.submittedChat === backend.chatId)
+                    composer.clear()
+            }
+            win.submittedChat = ""
+            win.submittedText = ""
+        }
+    }
+
+    Connections {
+        target: connection
+        function onSetupAccepted() {
+            win.editingConnection = false
+            password.clear()
+            win.focusPage()
+        }
+    }
+
+    Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Ctrl+?"; onActivated: help.opened ? help.close() : help.open() }
+    Shortcut { sequence: "Ctrl+Q"; enabled: !win.popupOpen; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.close() }
+    Shortcut {
+        sequence: "Ctrl+K"
+        enabled: backend.configured && !win.popupOpen
+        onActivated: win.showList()
+    }
+    Shortcut {
+        sequence: "Ctrl+R"
+        enabled: backend.configured && !win.setupVisible && !win.popupOpen
+        onActivated: backend.refresh()
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !win.popupOpen
+        onActivated: {
+            if (win.inChat || (win.editingConnection && backend.configured))
+                win.showList()
+            else
+                win.close()
+        }
+    }
+
+    component Ink: Text {
+        color: theme.foreground
+        font.pixelSize: win.textSize
+        renderType: Text.NativeRendering
+        textFormat: Text.PlainText
+    }
+
+    component Action: AbstractButton {
+        id: action
+        property bool filled: false
+        property int iconSize: win.textSize
+        property string description: text
+        implicitWidth: Math.max(34, contentItem.implicitWidth + 18)
+        implicitHeight: 34
+        hoverEnabled: true
+        Accessible.name: description
+        ToolTip.visible: hovered && description !== text && description.length > 0
+        ToolTip.text: description
+        ToolTip.delay: 750
+
+        background: Rectangle {
+            radius: Math.min(theme.radius, 8)
+            color: action.filled && action.enabled ? theme.accent
+                   : action.hovered || action.activeFocus ? win.hovered
+                   : action.filled ? win.raised : "transparent"
+            border.width: action.activeFocus ? 1 : 0
+            border.color: action.filled && action.enabled ? theme.accentForeground : theme.accent
+        }
+
+        contentItem: Ink {
+            text: action.text
+            color: action.filled && action.enabled ? theme.accentForeground
+                   : action.enabled ? theme.foreground : win.quiet
+            font.pixelSize: action.iconSize
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+
+    component Field: T.TextField {
+        id: field
+        implicitHeight: 40
+        leftPadding: 11
+        rightPadding: 11
+        font.pixelSize: win.textSize
+        color: theme.foreground
+        placeholderTextColor: win.quiet
+        selectionColor: theme.accent
+        selectedTextColor: theme.accentForeground
+        verticalAlignment: TextInput.AlignVCenter
+        selectByMouse: true
+        background: Rectangle {
+            implicitHeight: 40
+            radius: Math.min(theme.radius, 8)
+            color: win.raised
+            border.color: field.activeFocus ? theme.accent : win.divider
+            border.width: 1
+        }
+        Ink {
+            anchors.fill: parent
+            anchors.leftMargin: field.leftPadding
+            anchors.rightMargin: field.rightPadding
+            text: field.placeholderText
+            color: field.placeholderTextColor
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            visible: !field.text && !field.inputMethodComposing
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: theme.background
+        radius: theme.radius
+        border.color: win.divider
+        border.width: 1
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 1
+        spacing: 0
+
+        LayoutMirroring.enabled: win.rightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 52
+            Layout.leftMargin: 13
+            Layout.rightMargin: 12
+            spacing: 6
+
+            Action {
+                visible: win.inChat || (win.editingConnection && backend.configured)
+                text: win.rightToLeft ? "›" : "‹"
+                description: qsTr("Conversations")
+                iconSize: win.textSize + 10
+                onClicked: win.showList()
+            }
+
+            Rectangle {
+                visible: !win.inChat && !(win.editingConnection && backend.configured)
+                Layout.leftMargin: 4
+                Layout.rightMargin: 5
+                Layout.preferredHeight: 8
+                Layout.preferredWidth: 8
+                radius: 4
+                color: theme.accent
+            }
+
+            Ink {
+                Layout.fillWidth: true
+                text: win.inChat ? backend.chatTitle : "Visk"
+                font.weight: Font.DemiBold
+                font.pixelSize: win.textSize + 2
+                elide: Text.ElideRight
+            }
+
+            Rectangle {
+                visible: win.inChat
+                Layout.preferredHeight: 5
+                Layout.preferredWidth: 5
+                Layout.rightMargin: 5
+                radius: 3
+                color: backend.live ? theme.accent : win.quiet
+                Accessible.name: backend.live ? qsTr("Live") : qsTr("Live updates unavailable")
+                Accessible.role: Accessible.Indicator
+                ToolTip.visible: liveHover.hovered
+                ToolTip.text: Accessible.name
+                ToolTip.delay: 750
+                HoverHandler { id: liveHover }
+            }
+
+            Action {
+                objectName: "settingsButton"
+                visible: backend.configured && !win.setupVisible && !win.inChat
+                enabled: !backend.sending
+                text: "⋯"
+                description: qsTr("Connection settings")
+                iconSize: win.textSize + 7
+                onClicked: win.showSetup()
+            }
+
+            Action {
+                text: "×"
+                description: qsTr("Close")
+                enabled: !backend.sending
+                iconSize: win.textSize + 8
+                onClicked: win.close()
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: win.divider
+        }
+
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: win.setupVisible ? 0 : win.inChat ? 2 : 1
+
+            Item {
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 17
+                    spacing: 10
+
+                    Ink {
+                        Layout.topMargin: 4
+                        Layout.fillWidth: true
+                        text: qsTr("Connect to BlueBubbles")
+                        font.pixelSize: win.textSize + 6
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+
+                    Ink {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        text: qsTr("Server address")
+                        color: win.quiet
+                    }
+
+                    Field {
+                        id: serverUrl
+                        objectName: "serverUrlField"
+                        Layout.fillWidth: true
+                        text: connection.serverUrl
+                        placeholderText: "https://"
+                        Accessible.name: qsTr("Server address")
+                        inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
+                        onAccepted: password.forceActiveFocus()
+                    }
+
+                    Ink {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        text: qsTr("Password")
+                        color: win.quiet
+                    }
+
+                    Field {
+                        id: password
+                        objectName: "passwordField"
+                        Layout.fillWidth: true
+                        echoMode: TextInput.Password
+                        Accessible.name: qsTr("Password")
+                        onAccepted: win.acceptSetup()
+                    }
+
+                    Action {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        filled: true
+                        text: connection.busy ? qsTr("Connecting…") : qsTr("Connect")
+                        enabled: serverUrl.text.trim() !== "" && password.text !== "" && !connection.busy
+                        onClicked: win.acceptSetup()
+                    }
+
+                    Item { Layout.fillHeight: true }
+                }
+            }
+
+            Item {
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 9
+
+                    Field {
+                        id: search
+                        objectName: "chatSearch"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Find a conversation")
+                        Accessible.name: placeholderText
+                        enabled: backend.configured
+                        onTextChanged: chatList.currentIndex = 0
+                        onAccepted: chatList.openSelection()
+                        Keys.onUpPressed: chatList.decrementCurrentIndex()
+                        Keys.onDownPressed: chatList.incrementCurrentIndex()
+                    }
+
+                    ListView {
+                        id: chatList
+                        objectName: "chatList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 3
+                        currentIndex: 0
+                        onCountChanged: if (count && currentIndex < 0) currentIndex = 0
+                        keyNavigationWraps: true
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        readonly property var visibleChats: {
+                            const term = search.text.trim().toLocaleLowerCase()
+                            return term ? backend.chats.filter(chat => chat.title.toLocaleLowerCase().includes(term))
+                                        : backend.chats
+                        }
+                        model: visibleChats
+                        Keys.onReturnPressed: chatList.openSelection()
+
+                        function openSelection() {
+                            const chat = visibleChats[Math.max(0, currentIndex)]
+                            if (chat)
+                                win.showChat(chat.id)
+                        }
+
+                        delegate: AbstractButton {
+                            id: chatRow
+                            required property var modelData
+                            required property int index
+                            width: chatList.width
+                            height: 54
+                            leftPadding: 12
+                            rightPadding: 11
+                            hoverEnabled: true
+                            focusPolicy: Qt.ClickFocus
+                            Accessible.name: modelData.title
+                            onClicked: {
+                                chatList.currentIndex = index
+                                win.showChat(modelData.id)
+                            }
+                            background: Rectangle {
+                                radius: Math.min(theme.radius, 8)
+                                color: chatRow.ListView.isCurrentItem ? win.raised
+                                       : chatRow.hovered ? win.hovered : "transparent"
+                                border.width: chatRow.activeFocus ? 1 : 0
+                                border.color: theme.accent
+                            }
+                            contentItem: RowLayout {
+                                spacing: 8
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
+                                    Ink {
+                                        Layout.fillWidth: true
+                                        text: chatRow.modelData.title
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        maximumLineCount: 1
+                                    }
+                                    Ink {
+                                        Layout.fillWidth: true
+                                        text: (chatRow.modelData.preview || "").replace(/\s+/g, " ")
+                                        color: win.quiet
+                                        font.pixelSize: Math.max(10, win.textSize - 1)
+                                        elide: Text.ElideRight
+                                        maximumLineCount: 1
+                                        visible: text !== ""
+                                    }
+                                }
+
+                                Ink {
+                                    text: win.rightToLeft ? "‹" : "›"
+                                    font.pixelSize: win.textSize + 6
+                                    color: win.quiet
+                                }
+                            }
+                        }
+
+                        Ink {
+                            visible: chatList.count === 0
+                            anchors.centerIn: parent
+                            width: parent.width - 22
+                            text: connection.busy ? qsTr("Connecting…")
+                                  : backend.loading ? qsTr("Loading conversations…")
+                                  : backend.chats.length > 0 ? qsTr("No matching conversations")
+                                  : qsTr("No conversations")
+                            color: win.quiet
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
+                }
+            }
+
+            Item {
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    ListView {
+                        id: messageList
+                        objectName: "messageList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.leftMargin: 13
+                        Layout.rightMargin: 13
+                        Layout.topMargin: 7
+                        Layout.bottomMargin: 7
+                        clip: true
+                        spacing: 8
+                        topMargin: 4
+                        bottomMargin: 4
+                        cacheBuffer: 150
+                        verticalLayoutDirection: ListView.BottomToTop
+                        model: backend.messages.slice().reverse()
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        delegate: Item {
+                            id: messageRow
+                            required property var modelData
+                            readonly property bool outgoing: modelData.mine
+                            width: messageList.width
+                            height: messageBody.height
+
+                            Column {
+                                id: messageBody
+                                anchors.left: messageRow.outgoing ? undefined : parent.left
+                                anchors.right: messageRow.outgoing ? parent.right : undefined
+                                width: messageBubble.width
+                                spacing: 4
+
+                                Ink {
+                                    width: parent.width
+                                    text: messageRow.modelData.sender || ""
+                                    visible: text !== "" && !messageRow.outgoing
+                                    color: win.quiet
+                                    font.pixelSize: Math.max(10, win.textSize - 2)
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    id: messageBubble
+                                    width: Math.min(messageRow.width * 0.86, Math.max(54, bubbleText.implicitWidth + 20))
+                                    implicitHeight: bubbleText.implicitHeight + 15
+                                    color: messageRow.outgoing ? win.tint : win.raised
+                                    radius: Math.min(theme.radius, 12)
+
+                                    Ink {
+                                        id: bubbleText
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 10
+                                        anchors.topMargin: 7
+                                        text: messageRow.modelData.text || ""
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+
+                                Ink {
+                                    width: parent.width
+                                    elide: Text.ElideRight
+                                    text: {
+                                        const time = messageRow.modelData.time
+                                        return time && !isNaN(time.getTime())
+                                               ? time.toLocaleTimeString(Qt.locale(translator.language), Locale.ShortFormat)
+                                               : ""
+                                    }
+                                    visible: text !== ""
+                                    color: win.quiet
+                                    font.pixelSize: Math.max(10, win.textSize - 2)
+                                    horizontalAlignment: messageRow.outgoing ? Text.AlignRight : Text.AlignLeft
+                                }
+                            }
+                        }
+
+                        Ink {
+                            visible: messageList.count === 0
+                            anchors.centerIn: parent
+                            width: parent.width - 14
+                            text: backend.loading ? qsTr("Loading messages…") : qsTr("No messages yet")
+                            color: win.quiet
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: win.divider
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 11
+                        spacing: 7
+
+                        ScrollView {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(41, Math.min(115, composer.contentHeight + 19))
+                            clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                            background: Rectangle {
+                                color: win.raised
+                                radius: Math.min(theme.radius, 8)
+                                border.width: 1
+                                border.color: composer.activeFocus ? theme.accent : win.divider
+                            }
+
+                            TextArea {
+                                id: composer
+                                objectName: "composer"
+                                leftPadding: 11
+                                rightPadding: 11
+                                topPadding: 10
+                                bottomPadding: 8
+                                wrapMode: TextEdit.Wrap
+                                textFormat: TextEdit.PlainText
+                                font.pixelSize: win.textSize
+                                readonly property string hint: qsTr("Message")
+                                Accessible.name: hint
+                                color: theme.foreground
+                                selectByMouse: true
+                                readOnly: backend.sending && win.submittedChat === backend.chatId
+                                background: null
+
+                                Ink {
+                                    x: composer.leftPadding
+                                    y: composer.topPadding + 1
+                                    width: composer.width - composer.leftPadding - composer.rightPadding
+                                    text: composer.hint
+                                    color: win.quiet
+                                    elide: Text.ElideRight
+                                    visible: !composer.text && !composer.inputMethodComposing
+                                }
+
+                                onTextChanged: {
+                                    if (backend.chatId) {
+                                        win.drafts[backend.chatId] = text
+                                        if (text.trim())
+                                            win.lastDraftChat = backend.chatId
+                                    }
+                                }
+                                Keys.onReturnPressed: function(event) {
+                                    event.accepted = !composer.inputMethodComposing && !(event.modifiers & Qt.ShiftModifier)
+                                    if (event.accepted)
+                                        win.sendDraft()
+                                }
+                                Keys.onEnterPressed: function(event) {
+                                    event.accepted = !composer.inputMethodComposing && !(event.modifiers & Qt.ShiftModifier)
+                                    if (event.accepted)
+                                        win.sendDraft()
+                                }
+                            }
+                        }
+
+                        Action {
+                            objectName: "sendButton"
+                            Layout.preferredHeight: 41
+                            Layout.preferredWidth: 42
+                            Layout.alignment: Qt.AlignBottom
+                            filled: true
+                            text: backend.sending ? "…" : "↑"
+                            description: backend.sending ? qsTr("Sending…") : qsTr("Send")
+                            iconSize: win.textSize + 7
+                            enabled: !backend.sending && composer.text.trim() !== ""
+                            onClicked: win.sendDraft()
+                        }
+                    }
+                }
+            }
+        }
+
+        Ink {
+            Layout.fillWidth: true
+            Layout.leftMargin: 14
+            Layout.rightMargin: 14
+            Layout.bottomMargin: visible ? 11 : 0
+            visible: text !== ""
+            text: backend.error || connection.warning
+            color: win.quiet
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Popup {
+        id: help
+        objectName: "help"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - 28, 327)
+        modal: true
+        focus: true
+        padding: 16
+        Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: win.divider
+            radius: theme.radius
+        }
+
+        contentItem: ColumnLayout {
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            spacing: 8
+
+            Ink {
+                Layout.fillWidth: true
+                Layout.bottomMargin: 5
+                text: qsTr("Keyboard shortcuts")
+                font.pixelSize: win.textSize + 3
+                font.weight: Font.DemiBold
+            }
+
+            Repeater {
+                model: [
+                    { key: "Enter", label: qsTr("Send a message") },
+                    { key: "Shift+Enter", label: qsTr("New line") },
+                    { key: "Ctrl+K", label: qsTr("Find a conversation") },
+                    { key: "Ctrl+R", label: qsTr("Refresh") },
+                    { key: "Esc", label: qsTr("Go back or close") }
+                ]
+                delegate: RowLayout {
+                    id: helpRow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Ink {
+                        Layout.preferredWidth: 92
+                        text: helpRow.modelData.key
+                        color: theme.accent
+                        font.weight: Font.DemiBold
+                    }
+                    Ink {
+                        Layout.fillWidth: true
+                        text: helpRow.modelData.label
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: discardDialog
+        objectName: "discardDialog"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - 28, 327)
+        modal: true
+        focus: true
+        padding: 16
+        Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
+        onOpened: keepDraft.forceActiveFocus()
+        onClosed: {
+            if (win.discardApproved)
+                return
+            if (!win.inChat) {
+                const last = win.drafts[win.lastDraftChat]
+                const chat = last && last.trim() ? win.lastDraftChat
+                             : Object.keys(win.drafts).find(id => win.drafts[id].trim())
+                if (chat) {
+                    win.editingConnection = false
+                    win.showChat(chat)
+                    return
+                }
+            }
+            win.focusPage()
+        }
+        background: Rectangle {
+            color: theme.background
+            border.color: win.divider
+            radius: theme.radius
+        }
+
+        contentItem: ColumnLayout {
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            spacing: 12
+
+            Ink {
+                Layout.fillWidth: true
+                text: qsTr("Discard unsent drafts?")
+                font.pixelSize: win.textSize + 3
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Item { Layout.fillWidth: true }
+                Action {
+                    text: qsTr("Discard")
+                    onClicked: {
+                        win.discardApproved = true
+                        win.close()
+                    }
+                }
+                Action {
+                    id: keepDraft
+                    text: qsTr("Keep writing")
+                    filled: true
+                    onClicked: discardDialog.close()
+                }
+            }
+        }
+    }
+}

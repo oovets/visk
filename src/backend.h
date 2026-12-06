@@ -1,0 +1,129 @@
+#pragma once
+
+#include <QHash>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QPointer>
+#include <QSet>
+#include <QTimer>
+#include <QUrl>
+#include <QVariantList>
+
+#include <functional>
+
+class QNetworkReply;
+
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList chats READ chats NOTIFY chatsChanged)
+    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(QString chatId READ chatId NOTIFY chatChanged)
+    Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    Q_PROPERTY(bool sending READ sending NOTIFY sendingChanged)
+    Q_PROPERTY(bool configured READ configured NOTIFY configuredChanged)
+    Q_PROPERTY(bool live READ live NOTIFY liveChanged)
+
+public:
+    explicit Backend(QObject *parent = nullptr);
+    ~Backend() override;
+
+    QVariantList chats() const { return m_chats; }
+    QVariantList messages() const { return m_messages; }
+    QString chatId() const { return m_chatId; }
+    QString chatTitle() const { return m_chatTitle; }
+    QString error() const;
+    bool loading() const { return m_chatId.isEmpty() ? m_loadingChats : m_loadingHistory; }
+    bool sending() const { return m_sending; }
+    bool configured() const { return !m_server.isEmpty(); }
+    bool live() const { return m_live; }
+
+    Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
+    Q_INVOKABLE void openChat(const QString &id);
+    Q_INVOKABLE void closeChat();
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void send(const QString &text);
+    Q_INVOKABLE void retranslate();
+
+signals:
+    void chatsChanged();
+    void messagesChanged();
+    void chatChanged();
+    void errorChanged();
+    void loadingChanged();
+    void sendingChanged();
+    void configuredChanged();
+    void liveChanged();
+    void sendFinished(bool success);
+
+private:
+    enum class Error { None, InvalidAddress, Chats, Password, Messages, Send };
+    struct Chat {
+        QJsonObject details;
+        QJsonObject latest;
+        quint64 activity = 0;
+        qsizetype order = 0;
+    };
+    struct Message {
+        QJsonObject data;
+        quint64 activity = 0;
+    };
+
+    using ReplyHandler = std::function<void(QNetworkReply *)>;
+    QNetworkReply *request(const QUrl &url, const QByteArray &method, const QByteArray &body,
+                           const QByteArray &contentType, int timeout, ReplyHandler handler);
+    QUrl endpoint(const QString &path) const;
+    void setError(Error error);
+    void setLive(bool live);
+    void loadChats();
+    void loadContacts();
+    void loadMessages();
+    void rebuildChats();
+    void rebuildMessages();
+    void receiveMessage(const QJsonObject &message, const QString &chatId);
+    QString chatName(const QJsonObject &chat) const;
+    QString handleName(const QJsonObject &handle) const;
+    QString messageText(const QJsonObject &message) const;
+
+    void startFeed();
+    void readFeed();
+    void writeFeed(const QByteArray &packet);
+    void flushFeed();
+    void handleFeedPacket(const QByteArray &packet);
+    void stopFeed();
+    void retryFeed();
+    QUrl feedUrl() const;
+
+    QNetworkAccessManager m_network;
+    QSet<QNetworkReply *> m_requests;
+    QUrl m_server;
+    QString m_password;
+    QByteArray m_feedSession;
+    QByteArray m_feedQueue;
+    QPointer<QNetworkReply> m_feedRead;
+    QPointer<QNetworkReply> m_feedWrite;
+    QTimer m_retry;
+    int m_retryDelay = 1000;
+    int m_feedTimeout = 50000;
+    quint64 m_connection = 0;
+    quint64 m_feedRevision = 0;
+    quint64 m_historyRevision = 0;
+    quint64 m_activity = 0;
+    QHash<QString, Chat> m_chatData;
+    QHash<QString, Message> m_messageData;
+    QHash<QString, QString> m_contacts;
+    QHash<QString, Error> m_sendErrors;
+    QVariantList m_chats;
+    QVariantList m_messages;
+    QString m_chatId;
+    QString m_chatTitle;
+    Error m_error = Error::None;
+    bool m_loadingChats = false;
+    bool m_reloadChats = false;
+    bool m_contactsRequested = false;
+    bool m_loadingHistory = false;
+    bool m_reloadHistory = false;
+    bool m_sending = false;
+    bool m_live = false;
+};

@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.21)
+project(visk LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Test)
+find_package(LayerShellQt REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBYAML REQUIRED IMPORTED_TARGET yaml-0.1)
+
+# Everything but main.cpp, shared by the app and the tests, so each source
+# compiles once and a new file in src/ needs no line here.
+file(GLOB visk_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
+list(REMOVE_ITEM visk_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+add_library(visk_core STATIC ${visk_sources})
+target_include_directories(visk_core PUBLIC src)
+target_link_libraries(visk_core PUBLIC
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
+  PRIVATE PkgConfig::LIBYAML)
+target_compile_options(visk_core PUBLIC -Wall -Wextra)
+
+add_executable(visk src/main.cpp src/resources.qrc)
+target_link_libraries(visk PRIVATE visk_core LayerShellQt::Interface)
+
+# The tests load the real Main.qml, so they carry the resources too.
+enable_testing()
+add_executable(visk_tests tests/visk_tests.cpp src/resources.qrc)
+target_link_libraries(visk_tests PRIVATE visk_core Qt6::Test)
+add_test(NAME visk_tests COMMAND visk_tests)
+set_tests_properties(visk_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_executable(connectionsettings_tests tests/connectionsettings_tests.cpp)
+target_link_libraries(connectionsettings_tests PRIVATE visk_core Qt6::Test)
+add_test(NAME connectionsettings_tests COMMAND connectionsettings_tests)
+
+# `cmake --install build --prefix ~/.local` puts the app in the launcher
+# before it is packaged; a package installs the same files under /usr.
+include(GNUInstallDirs)
+install(TARGETS visk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES share/visk.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/visk.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/visk)

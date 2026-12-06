@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Visk
+Comment=Open a small chat window
+Comment[sv]=Öppna en liten chattruta
+Comment[da]=Åbn et lille chatvindue
+Comment[ar]=افتح نافذة محادثة صغيرة
+Exec=visk
+Icon=visk
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=visk
