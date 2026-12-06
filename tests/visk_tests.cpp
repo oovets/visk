@@ -17,6 +17,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QUrlQuery>
 #include <QtTest>
@@ -234,7 +235,77 @@ class ViskTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); }
+    void initTestCase() {
+        QQuickStyle::setStyle("Material");
+        QVERIFY(m_settingsDirectory.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDirectory.path());
+    }
+
+    void backendPersistsContactAliasesAndUpdatesChatLabels() {
+        BlueBubblesFixture server;
+        const QString phone = "+46701234567";
+        const QString direct = "iMessage;-;" + phone;
+        const QString sms = "SMS;-;0046701234567";
+        const QString group = "iMessage;+;test-group";
+        const QJsonObject handle{{"address", phone}};
+        auto groupChat = BlueBubblesFixture::conversation(group, {});
+        groupChat.insert("participants", QJsonArray{handle, QJsonObject{{"address", "other@example.invalid"},
+                                                                       {"firstName", "Taylor"}}});
+        auto received = BlueBubblesFixture::message("group-message", "Hello from the group");
+        received.insert("handle", handle);
+        server.chats = {BlueBubblesFixture::conversation(direct, phone),
+                        BlueBubblesFixture::conversation(sms, phone), groupChat};
+        server.history.insert(group, QJsonArray{received});
+        server.contacts = {QJsonObject{{"displayName", "Contact name"}, {"phoneNumbers", QJsonArray{handle}}}};
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        {
+            Backend backend;
+            QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+            QTRY_COMPARE(chatRow(backend, direct).value("title").toString(), QString("Contact name"));
+            backend.openChat(group);
+            QVERIFY(!backend.canAliasActiveContact());
+            QVERIFY(!backend.setContactAlias(group, "A group alias"));
+            QVERIFY(backend.openSplit(direct));
+            QVERIFY(backend.canAliasActiveContact());
+            QVERIFY(backend.setContactAlias(direct, "  Kim  "));
+            QCOMPARE(backend.chatTitle(), QString("Kim"));
+            QCOMPARE(backend.contactAlias(sms), QString("Kim"));
+            QCOMPARE(chatRow(backend, sms).value("title").toString(), QString("Kim"));
+            QCOMPARE(backend.panes().first().toMap().value("title").toString(), QString("Kim, Taylor"));
+            backend.openChat(group);
+            QTRY_COMPARE(messageRow(backend, "group-message").value("sender").toString(), QString("Kim"));
+
+            QSignalSpy notifications(&backend, &Backend::incomingNotification);
+            QTRY_VERIFY(server.canPublish());
+            auto newMessage = BlueBubblesFixture::message("alias-notification", "Hello",
+                                                          QDateTime::currentMSecsSinceEpoch() + 1000);
+            newMessage.insert("chatGuid", direct);
+            newMessage.insert("handle", handle);
+            server.publish(newMessage);
+            QTRY_COMPARE(notifications.size(), 1);
+            QCOMPARE(notifications.first().at(1).toString(), QString("Kim"));
+        }
+
+        BlueBubblesFixture otherServer;
+        otherServer.chats = server.chats;
+        QVERIFY(otherServer.listen(QHostAddress::LocalHost));
+        Backend reopened;
+        QVERIFY(reopened.openConnection(otherServer.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(chatRow(reopened, direct).value("title").toString(), phone);
+        QVERIFY(reopened.contactAlias(direct).isEmpty());
+
+        QVERIFY(reopened.openConnection(server.url() + '/', BlueBubblesFixture::password));
+        QTRY_COMPARE(chatRow(reopened, direct).value("title").toString(), QString("Kim"));
+        QVERIFY(reopened.setContactAlias(sms, {}));
+        QVERIFY(reopened.contactAlias(direct).isEmpty());
+        QTRY_COMPARE(chatRow(reopened, direct).value("title").toString(), QString("Contact name"));
+
+        Backend withoutAlias;
+        QVERIFY(withoutAlias.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(chatRow(withoutAlias, direct).value("title").toString(), QString("Contact name"));
+        QVERIFY(withoutAlias.contactAlias(direct).isEmpty());
+    }
 
     void backendLoadsAndReceivesMessages() {
         BlueBubblesFixture server;
@@ -736,16 +807,17 @@ private slots:
                         BlueBubblesFixture::conversation(ambiguousChat, "2079460016")};
 
         server.contacts = {
-            QJsonObject{{"displayName", "Phone contact"},
+            QJsonObject{{"firstName", "Phone"}, {"lastName", "contact"},
                         {"phoneNumbers", QJsonArray{QJsonObject{{"address", "+1 (202) 555-0110"}}}}},
-            QJsonObject{{"displayName", "Email contact"},
-                        {"emails", QJsonArray{QJsonObject{{"address", "quiet@example.invalid"}}}}},
-            QJsonObject{{"displayName", "GUID contact"},
+            QJsonObject{{"displayName", phone}, {"phoneNumbers", QJsonArray{phone}}},
+            QJsonObject{{"displayName", email}, {"firstName", "Email"}, {"lastName", "contact"},
+                        {"emailAddresses", QJsonArray{"quiet@example.invalid"}}},
+            QJsonObject{{"lastName", "Lind"},
                         {"emails", QJsonArray{QJsonObject{{"address", "guid-only@example.invalid"}}}}},
             QJsonObject{{"displayName", "Contact label"},
                         {"emails", QJsonArray{QJsonObject{{"address", "titled@example.invalid"}}}}},
-            QJsonObject{{"displayName", "National format"},
-                        {"phoneNumbers", QJsonArray{QJsonObject{{"address", "+1 (202) 555-0111"}}}}},
+            QJsonObject{{"nickname", "National format"},
+                        {"phones", QJsonArray{QJsonObject{{"number", "+1 (202) 555-0111"}}}}},
             QJsonObject{{"displayName", "First country"},
                         {"phoneNumbers", QJsonArray{QJsonObject{{"address", "+44 20 7946 0016"}}}}},
             QJsonObject{{"displayName", "Second country"},
@@ -760,7 +832,7 @@ private slots:
         const auto title = [&backend](const QString &id) { return chatRow(backend, id).value("title").toString(); };
         QTRY_COMPARE(title(phoneChat), QString("Phone contact"));
         QCOMPARE(title(emailChat), QString("Email contact"));
-        QCOMPARE(title(guidOnlyChat), QString("GUID contact"));
+        QCOMPARE(title(guidOnlyChat), QString("Lind"));
         QCOMPARE(title(titledChat), QString("Seat reservations"));
         QCOMPARE(title(nationalChat), QString("National format"));
         QCOMPARE(title(ambiguousChat), QString("2079460016"));
@@ -1236,6 +1308,43 @@ private slots:
         QVERIFY(bubble);
         QCOMPARE(bubble->property("radius").toReal(), 8.0);
 
+        const auto originalTitle = backend.chatTitle();
+        auto *aliasDialog = window->findChild<QObject *>("aliasDialog");
+        const auto *aliasButton = item(window->contentItem(), "editAliasButton", true);
+        QVERIFY(aliasDialog && aliasButton);
+        QTest::keyClick(window, Qt::Key_F2);
+        QTRY_VERIFY(aliasDialog->property("opened").toBool());
+        auto *aliasField = item(window->contentItem(), "contactAliasField", true);
+        QVERIFY(aliasField);
+        QTRY_VERIFY(aliasField->hasActiveFocus());
+        QCOMPARE(aliasField->property("text").toString(), QString());
+        for (const char letter : QByteArray("lisa"))
+            QTest::keyClick(window, letter);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!aliasDialog->property("visible").toBool());
+        QCOMPARE(backend.chatTitle(), QString("lisa"));
+        QTRY_VERIFY(composer->hasActiveFocus());
+
+        const auto aliasButtonCenter = QPointF(aliasButton->width() / 2, aliasButton->height() / 2);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, aliasButton->mapToScene(aliasButtonCenter).toPoint());
+        QTRY_VERIFY(aliasDialog->property("opened").toBool());
+        QCOMPARE(aliasField->property("text").toString(), QString("lisa"));
+        QTest::keyClick(window, 'x');
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!aliasDialog->property("visible").toBool());
+        QCOMPARE(backend.chatTitle(), QString("lisa"));
+        QTRY_VERIFY(composer->hasActiveFocus());
+
+        QTest::keyClick(window, Qt::Key_F2);
+        QTRY_VERIFY(aliasDialog->property("opened").toBool());
+        const auto *removeAliasButton = item(window->contentItem(), "removeAliasButton", true);
+        QVERIFY(removeAliasButton);
+        const auto removeCenter = QPointF(removeAliasButton->width() / 2, removeAliasButton->height() / 2);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, removeAliasButton->mapToScene(removeCenter).toPoint());
+        QTRY_VERIFY(!aliasDialog->property("visible").toBool());
+        QCOMPARE(backend.chatTitle(), originalTitle);
+        QTRY_VERIFY(composer->hasActiveFocus());
+
         RecordingUrlHandler browser;
         QDesktopServices::setUrlHandler("https", &browser, "record");
         const auto restoreBrowser = qScopeGuard([] { QDesktopServices::unsetUrlHandler("https"); });
@@ -1394,6 +1503,8 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+private:
+    QTemporaryDir m_settingsDirectory;
 };
 
 QTEST_MAIN(ViskTests)

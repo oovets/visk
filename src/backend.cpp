@@ -1,12 +1,14 @@
 #include "backend.h"
 #include "messagelinks.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSslError>
 #include <QUrlQuery>
 #include <QUuid>
@@ -156,6 +158,55 @@ bool matchesNationalNumber(QStringView first, QStringView second) {
     return local.size() >= 7 && countryDigits >= 1 && countryDigits <= 3 && full.endsWith(local);
 }
 
+QString directAddress(const QString &guid) {
+    return guid.section(';', 1, 1) == "-" ? guid.section(';', 2).trimmed() : QString();
+}
+
+QStringList handleAddresses(const QJsonObject &handle) {
+    return {handle.value("address").toString().trimmed(), handle.value("uncanonicalizedId").toString().trimmed()};
+}
+
+QStringList directAddresses(const QJsonObject &chat) {
+    const auto participants = chat.value("participants").toArray();
+    const auto handle = participants.isEmpty() ? QJsonObject{} : participants.first().toObject();
+    const auto handleIds = handleAddresses(handle);
+    QStringList addresses{handleIds.first(), directAddress(chat.value("guid").toString()),
+                          chat.value("chatIdentifier").toString().trimmed(), handleIds.last()};
+    addresses.removeAll(QString());
+    addresses.removeDuplicates();
+    return addresses;
+}
+
+bool looksLikeAddress(const QString &key) {
+    static const QRegularExpression address(R"(\A(?:\+?[0-9]+|[^\s@]+@[^\s@]+)\z)");
+    return address.match(key).hasMatch();
+}
+
+QString contactDisplayName(const QJsonObject &contact) {
+    const auto displayName = contact.value("displayName").toString().trimmed();
+    if (!displayName.isEmpty() && !looksLikeAddress(addressKey(displayName)))
+        return displayName;
+
+    const auto firstName = contact.value("firstName").toString().trimmed();
+    const auto lastName = contact.value("lastName").toString().trimmed();
+    const auto fullName = (firstName + ' ' + lastName).trimmed();
+    if (!fullName.isEmpty() && !looksLikeAddress(addressKey(fullName)))
+        return fullName;
+
+    const auto nickname = contact.value("nickname").toString().trimmed();
+    return looksLikeAddress(addressKey(nickname)) ? QString{} : nickname;
+}
+
+QString aliasSettingsKey(QUrl server) {
+    if (server.port() == (server.scheme() == "https" ? 443 : 80))
+        server.setPort(-1);
+    server = server.adjusted(QUrl::NormalizePathSegments | QUrl::StripTrailingSlash);
+    if (server.path() == "/")
+        server.setPath({});
+    const auto hash = QCryptographicHash::hash(server.toEncoded(), QCryptographicHash::Sha256).toHex();
+    return "contactAliases/" + QString::fromLatin1(hash);
+}
+
 bool isConcreteService(QStringView service) {
     return service == u"iMessage" || service == u"SMS" || service == u"RCS";
 }
@@ -218,6 +269,50 @@ QVariantList Backend::panes() const {
 QString Backend::chatTitle() const {
     const auto pane = m_panes.constFind(m_chatId);
     return pane == m_panes.cend() ? QString{} : pane->title;
+}
+
+bool Backend::canAliasActiveContact() const {
+    const auto pane = m_panes.constFind(m_chatId);
+    return pane != m_panes.cend() && pane->canAliasContact;
+}
+
+QString Backend::contactAlias(const QString &chatId) const {
+    const auto chat = m_chatData.constFind(chatId);
+    return chat == m_chatData.cend() ? QString{} : m_contactAliases.value(contactAliasKey(*chat)).toString();
+}
+
+bool Backend::setContactAlias(const QString &chatId, const QString &alias) {
+    const auto chat = m_chatData.constFind(chatId);
+    if (chat == m_chatData.cend())
+        return false;
+    const auto key = contactAliasKey(*chat);
+    const auto name = alias.trimmed();
+    if (key.isEmpty() || name.size() > 100)
+        return false;
+    if (m_contactAliases.value(key).toString() == name)
+        return true;
+
+    auto updated = m_contactAliases;
+    if (name.isEmpty())
+        updated.remove(key);
+    else
+        updated.insert(key, name);
+
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    const auto settingsKey = aliasSettingsKey(m_server);
+    if (updated.isEmpty())
+        settings.remove(settingsKey);
+    else
+        settings.setValue(settingsKey, updated);
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        return false;
+
+    m_contactAliases = std::move(updated);
+    rebuildChats();
+    rebuildMessages();
+    return true;
 }
 
 bool Backend::loading() const {
@@ -292,6 +387,9 @@ bool Backend::openConnection(const QString &url, const QString &password) {
 
     m_server = server;
     m_password = password;
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    m_contactAliases = settings.value(aliasSettingsKey(m_server)).toMap();
     m_chats.clear();
     m_chatData.clear();
     m_unreadChats.clear();
@@ -338,7 +436,8 @@ void Backend::addPane(const QString &id, qsizetype slot) {
     Pane pane;
     pane.generation = ++m_paneGeneration;
     pane.messageRevision = ++m_renderRevision;
-    pane.title = chatName(chat->details);
+    pane.title = chatName(*chat);
+    pane.canAliasContact = !contactAliasKey(*chat).isEmpty();
     const auto latestId = chat->latest.value("guid").toString();
     if (!latestId.isEmpty() && !isReaction(chat->latest))
         pane.messages.insert(latestId, {chat->latest, chat->activity});
@@ -583,12 +682,19 @@ void Backend::loadContacts() {
         QHash<QString, QString> names;
         for (const auto &value : contacts.toArray()) {
             const auto contact = value.toObject();
-            const auto name = contact.value("displayName").toString().trimmed();
+            const auto name = contactDisplayName(contact);
             if (name.isEmpty())
                 continue;
-            for (const auto &list : {QStringLiteral("phoneNumbers"), QStringLiteral("emails")}) {
+            for (const auto &list : {"phoneNumbers", "emails", "emailAddresses", "addresses", "phones"}) {
                 for (const auto &item : contact.value(list).toArray()) {
-                    const auto address = addressKey(item.toObject().value("address").toString());
+                    const auto entry = item.toObject();
+                    QString address = item.toString();
+                    for (const auto &field : {"address", "value", "email", "phone", "number"}) {
+                        if (!address.isEmpty())
+                            break;
+                        address = entry.value(field).toString().trimmed();
+                    }
+                    address = addressKey(address);
                     if (address.isEmpty())
                         continue;
                     auto existing = names.find(address);
@@ -900,54 +1006,73 @@ QString Backend::contactName(const QString &address) const {
     return match;
 }
 
-QString Backend::handleName(const QJsonObject &handle) const {
-    const auto address = handle.value("address").toString();
-    const auto original = handle.value("uncanonicalizedId").toString();
-    for (const auto &candidate : {address, original})
-        if (const auto name = contactName(candidate); !name.isEmpty())
-            return name;
-    for (const auto &field : {"displayName", "firstName"})
-        if (const auto name = handle.value(field).toString().trimmed(); !name.isEmpty())
-            return name;
-    return address.isEmpty() ? original : address;
+QString Backend::contactAliasKey(const Chat &chat) const {
+    if (isGroupChat(chat.details))
+        return {};
+    QString first;
+    for (const auto &address : directAddresses(chat.details)) {
+        const auto key = addressKey(address);
+        if (m_contactAliases.contains(key))
+            return key;
+        if (first.isEmpty())
+            first = key;
+    }
+    return first;
 }
 
-QString Backend::chatName(const QJsonObject &chat) const {
+QString Backend::aliasForAddresses(const QStringList &addresses) const {
+    for (const auto &address : addresses)
+        if (const auto alias = m_contactAliases.value(addressKey(address)).toString(); !alias.isEmpty())
+            return alias;
+    return {};
+}
+
+QString Backend::handleName(const QJsonObject &handle) const {
+    const auto addresses = handleAddresses(handle);
+    if (const auto alias = aliasForAddresses(addresses); !alias.isEmpty())
+        return alias;
+    for (const auto &candidate : addresses)
+        if (const auto name = contactName(candidate); !name.isEmpty())
+            return name;
+    if (const auto name = contactDisplayName(handle); !name.isEmpty())
+        return name;
+    return addresses.first().isEmpty() ? addresses.last() : addresses.first();
+}
+
+QString Backend::chatName(const Chat &entry) const {
+    const auto &chat = entry.details;
     const auto participants = chat.value("participants").toArray();
     const auto displayName = chat.value("displayName").toString().trimmed();
     const auto identifier = chat.value("chatIdentifier").toString();
     if (!isGroupChat(chat)) {
-        const auto handle = participants.isEmpty() ? QJsonObject() : participants.first().toObject();
-        const auto handleAddress = handle.value("address").toString();
-        const auto originalAddress = handle.value("uncanonicalizedId").toString();
-        const auto guid = chat.value("guid").toString();
-        const auto directAddress = guid.section(';', 1, 1) == "-" ? guid.section(';', 2) : QString();
-        QStringList addresses{handleAddress, originalAddress, identifier, directAddress};
-        addresses.removeAll(QString());
+        auto addresses = directAddresses(chat);
+        if (const auto alias = aliasForAddresses(addresses); !alias.isEmpty())
+            return alias;
+        const auto incomingHandle = entry.latest.value("isFromMe") == QJsonValue(false)
+            ? entry.latest.value("handle").toObject() : QJsonObject{};
+        if (!incomingHandle.isEmpty()) {
+            addresses += handleAddresses(incomingHandle);
+            addresses.removeAll(QString());
+        }
         const auto titleKey = addressKey(displayName);
-        if (!displayName.isEmpty() && !addresses.isEmpty()
+        if (!displayName.isEmpty() && !looksLikeAddress(titleKey)
             && std::none_of(addresses.cbegin(), addresses.cend(), [&](const QString &address) {
-                const auto key = addressKey(address);
-                return key == titleKey || matchesNationalNumber(key, titleKey);
+                return addressKey(address) == titleKey;
             }))
             return displayName;
 
-        addresses.append(displayName);
+        if (addresses.isEmpty() && looksLikeAddress(titleKey))
+            addresses.append(displayName);
         for (const auto &address : addresses)
             if (const auto name = contactName(address); !name.isEmpty())
                 return name;
-        const auto name = handleName(handle);
-        if (!name.isEmpty() && name != handleAddress && name != originalAddress)
+        if (const auto name = contactDisplayName(participants.at(0).toObject()); !name.isEmpty())
+            return name;
+        if (const auto name = contactDisplayName(incomingHandle); !name.isEmpty())
             return name;
         if (!displayName.isEmpty())
             return displayName;
-        if (!name.isEmpty())
-            return name;
-        if (!identifier.isEmpty())
-            return identifier;
-        if (!directAddress.isEmpty())
-            return directAddress;
-        return tr("Unknown conversation");
+        return addresses.isEmpty() ? tr("Unknown conversation") : addresses.first();
     }
     if (!displayName.isEmpty())
         return displayName;
@@ -1018,7 +1143,7 @@ void Backend::rebuildChats() {
         const QString service = id.section(';', 0, 0);
         chats.append(QVariantMap{
             {"id", id},
-            {"title", chatName(entry.details)},
+            {"title", chatName(entry)},
             {"preview", isReaction(entry.latest) ? QString{} : messageText(entry.latest)},
             {"service", service == "SMS" || service == "RCS" ? service : QString()},
             {"unread", unread},
@@ -1031,12 +1156,18 @@ void Backend::rebuildChats() {
     bool titleChanged = false;
     bool activeTitleChanged = false;
     for (auto pane = m_panes.begin(); pane != m_panes.end(); ++pane) {
-        const QString title = chatName(m_chatData.value(pane.key()).details);
-        if (title == pane->title)
-            continue;
-        pane->title = title;
-        titleChanged = true;
-        activeTitleChanged |= pane.key() == m_chatId;
+        const auto entry = m_chatData.value(pane.key());
+        const QString title = chatName(entry);
+        if (title != pane->title) {
+            pane->title = title;
+            titleChanged = true;
+            activeTitleChanged |= pane.key() == m_chatId;
+        }
+        const bool canAlias = !contactAliasKey(entry).isEmpty();
+        if (canAlias != pane->canAliasContact) {
+            pane->canAliasContact = canAlias;
+            activeTitleChanged |= pane.key() == m_chatId;
+        }
     }
     if (activeTitleChanged)
         emit chatChanged();
@@ -1244,11 +1375,12 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
 
     const bool unreadChanged = !m_unreadChats.contains(chatId);
     m_unreadChats.insert(chatId);
-    auto sender = handleName(message.value("handle").toObject());
-    if (sender.isEmpty()) {
-        const auto chat = m_chatData.constFind(chatId);
-        sender = chat == m_chatData.cend() ? chatId.section(';', 2) : chatName(chat->details);
-    }
+    const auto chat = m_chatData.constFind(chatId);
+    auto sender = chat == m_chatData.cend() ? aliasForAddresses({directAddress(chatId)}) : contactAlias(chatId);
+    if (sender.isEmpty())
+        sender = handleName(message.value("handle").toObject());
+    if (sender.isEmpty())
+        sender = chat == m_chatData.cend() ? chatId.section(';', 2) : chatName(*chat);
     emit incomingNotification(chatId, sender.simplified(), body);
     return unreadChanged;
 }

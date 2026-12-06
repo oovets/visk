@@ -40,6 +40,9 @@ a desktop keyring that supports Secret Service.
 
 - Find conversations by name. Visk uses contact names from BlueBubbles when
   available, and a dot marks chats with unread messages.
+- Open a direct conversation and click the pencil or press **F2** to set a
+  contact alias. Visk saves aliases locally for that server. Remove an alias
+  from the same dialog to use the original name again.
 - See a short quote and who sent it above each iMessage reply. Visk fetches
   older originals from BlueBubbles when needed.
 - See reactions such as ❤️, 👍 and 😂 under the message they belong to.
@@ -74,6 +77,7 @@ o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
 | Enter | Open the selected conversation or send a message |
 | Shift+Enter | Insert a line break |
 | Ctrl+K | Find a conversation |
+| F2 | Edit the current contact's alias |
 | Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
 | Ctrl+Shift+R | Reload the current view |

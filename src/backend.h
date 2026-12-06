@@ -23,6 +23,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList panes READ panes NOTIFY panesChanged)
     Q_PROPERTY(QString chatId READ chatId NOTIFY chatChanged)
     Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
+    Q_PROPERTY(bool canAliasActiveContact READ canAliasActiveContact NOTIFY chatChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(bool sending READ sending NOTIFY sendingChanged)
@@ -39,6 +40,7 @@ public:
     QStringList paneIds() const { return m_paneOrder; }
     QString chatId() const { return m_chatId; }
     QString chatTitle() const;
+    bool canAliasActiveContact() const;
     QString error() const;
     bool loading() const;
     bool sending() const { return !m_outgoing.isEmpty(); }
@@ -51,6 +53,8 @@ public:
     QNetworkReply *fetchFullImage(const QString &id, std::function<void(QByteArray)> finished);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
     Q_INVOKABLE void openChat(const QString &id);
+    Q_INVOKABLE QString contactAlias(const QString &chatId) const;
+    Q_INVOKABLE bool setContactAlias(const QString &chatId, const QString &alias);
     Q_INVOKABLE bool openSplit(const QString &id);
     Q_INVOKABLE void closeSplit();
     Q_INVOKABLE void setConversationsVisible(bool visible);
@@ -91,6 +95,7 @@ private:
         QHash<QString, QJsonObject> replyParents;
         Tapbacks tapbacks;
         QString title;
+        bool canAliasContact = false;
         QVariantList rendered;
         quint64 generation = 0;
         quint64 messageRevision = 0;
@@ -137,9 +142,11 @@ private:
     bool observeIncoming(const QString &chatId, const QJsonObject &message, bool mayMarkUnread);
     void clearOpenedUnread();
     QString resolveEventChat(const QString &id) const;
-    QString chatName(const QJsonObject &chat) const;
+    QString chatName(const Chat &chat) const;
     QString handleName(const QJsonObject &handle) const;
     QString contactName(const QString &address) const;
+    QString contactAliasKey(const Chat &chat) const;
+    QString aliasForAddresses(const QStringList &addresses) const;
     QString messageText(const QJsonObject &message) const;
     QVariantMap replyQuote(const QString &chatId, Pane &pane, const QString &id);
 
@@ -170,6 +177,7 @@ private:
     QQueue<Outgoing> m_outgoing;
     QList<Outgoing> m_acceptedOutgoing;
     QHash<QString, QString> m_contacts;
+    QVariantMap m_contactAliases;
     QHash<QString, Error> m_sendErrors;
     QSet<QString> m_unreadChats;
     QSet<QString> m_seenIncoming;
