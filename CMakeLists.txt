@@ -29,6 +29,22 @@ target_compile_options(visk_core PUBLIC -Wall -Wextra)
 add_executable(visk src/main.cpp src/resources.qrc)
 target_link_libraries(visk PRIVATE visk_core LayerShellQt::Interface)
 
+option(VISK_ENABLE_TELEGRAM "Build the Telegram helper" ON)
+if(VISK_ENABLE_TELEGRAM)
+  find_program(GO_EXECUTABLE go REQUIRED)
+  file(GLOB visk_telegram_sources CONFIGURE_DEPENDS telegram/*.go)
+  set(visk_telegram_helper "${CMAKE_CURRENT_BINARY_DIR}/visk-telegram")
+  add_custom_command(
+    OUTPUT "${visk_telegram_helper}"
+    COMMAND "${CMAKE_COMMAND}" -E env CGO_ENABLED=0
+      "${GO_EXECUTABLE}" build -mod=readonly -trimpath "-ldflags=-s -w" -o "${visk_telegram_helper}" .
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/telegram"
+    DEPENDS ${visk_telegram_sources} telegram/go.mod telegram/go.sum
+    VERBATIM)
+  add_custom_target(visk_telegram ALL DEPENDS "${visk_telegram_helper}")
+  add_dependencies(visk visk_telegram)
+endif()
+
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(visk_tests tests/visk_tests.cpp src/resources.qrc)
@@ -38,11 +54,19 @@ set_tests_properties(visk_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen
 add_executable(connectionsettings_tests tests/connectionsettings_tests.cpp)
 target_link_libraries(connectionsettings_tests PRIVATE visk_core Qt6::Test)
 add_test(NAME connectionsettings_tests COMMAND connectionsettings_tests)
+if(VISK_ENABLE_TELEGRAM)
+  add_test(NAME telegram_bridge_tests COMMAND "${CMAKE_COMMAND}" -E env CGO_ENABLED=0
+    "${GO_EXECUTABLE}" test -mod=readonly -trimpath ./...)
+  set_tests_properties(telegram_bridge_tests PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/telegram")
+endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
 install(TARGETS visk RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(VISK_ENABLE_TELEGRAM)
+  install(PROGRAMS "${visk_telegram_helper}" DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(FILES share/visk.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/visk.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/visk)

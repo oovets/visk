@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tapbacks.h"
+#include "telegramtransport.h"
 #include "websockettransport.h"
 
 #include <QHash>
@@ -28,10 +29,14 @@ class Backend : public QObject {
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(bool sending READ sending NOTIFY sendingChanged)
     Q_PROPERTY(bool configured READ configured NOTIFY configuredChanged)
+    Q_PROPERTY(bool blueBubblesConfigured READ blueBubblesConfigured NOTIFY configuredChanged)
+    Q_PROPERTY(bool telegramConnected READ telegramConnected NOTIFY telegramChanged)
+    Q_PROPERTY(bool telegramConnecting READ telegramConnecting NOTIFY telegramChanged)
+    Q_PROPERTY(QString telegramError READ telegramError NOTIFY telegramChanged)
     Q_PROPERTY(bool live READ live NOTIFY liveChanged)
 
 public:
-    explicit Backend(QObject *parent = nullptr);
+    explicit Backend(QObject *parent = nullptr, const QString &telegramProgram = {});
     ~Backend() override;
 
     QVariantList chats() const { return m_chats; }
@@ -44,14 +49,21 @@ public:
     QString error() const;
     bool loading() const;
     bool sending() const { return !m_outgoing.isEmpty(); }
-    bool configured() const { return !m_server.isEmpty(); }
-    bool live() const { return m_live; }
+    bool configured() const { return blueBubblesConfigured() || m_telegramAuthorized; }
+    bool blueBubblesConfigured() const { return !m_server.isEmpty(); }
+    bool telegramConnected() const { return m_telegramConnected; }
+    bool telegramConnecting() const { return m_telegramConnecting; }
+    QString telegramError() const;
+    bool live() const;
 
     void setWindowActive(bool active);
+    void restoreTelegram();
     bool hasImageAttachment(const QString &id) const;
     bool fetchImage(const QString &id, std::function<void(QByteArray)> finished);
-    QNetworkReply *fetchFullImage(const QString &id, std::function<void(QByteArray)> finished);
+    std::function<void()> fetchFullImage(const QString &id, std::function<void(QByteArray)> finished);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
+    Q_INVOKABLE void connectTelegram();
+    Q_INVOKABLE void disconnectTelegram();
     Q_INVOKABLE void openChat(const QString &id);
     Q_INVOKABLE QString contactAlias(const QString &chatId) const;
     Q_INVOKABLE bool setContactAlias(const QString &chatId, const QString &alias);
@@ -73,6 +85,7 @@ signals:
     void loadingChanged();
     void sendingChanged();
     void configuredChanged();
+    void telegramChanged();
     void liveChanged();
     void sendFailed(const QString &chatId, const QString &text);
     void incomingNotification(const QString &chatId, const QString &title, const QString &body);
@@ -123,20 +136,26 @@ private:
     void setError(Error error);
     void setLive(bool live);
     void loadChats();
+    void mergeChats(const QJsonArray &rows, bool telegram, quint64 revision);
     void loadContacts();
     void addPane(const QString &id, qsizetype slot);
     void activatePane(const QString &id);
     void loadOpenedMessages(bool reportErrors);
     void loadMessages(const QString &chatId, bool reportErrors);
+    void finishHistory(const QString &chatId, quint64 generation, quint64 revision,
+                       bool reportErrors, const QJsonArray &rows, Error failure);
     void loadReplyParent(const QString &chatId, Pane &pane, const QString &id);
+    void storeReplyParent(const QString &chatId, quint64 generation, const QString &id, const QJsonObject &original);
     void loadRecentMessages();
     void refreshOpenView();
     void sendNext();
+    void finishSend(const QString &tempId, QJsonObject message, Error failure, bool uncertain = false);
     void confirmOutgoing(const QString &chat, const QJsonObject &message);
     void rebuildChats();
     void rebuildMessages(const QString &chatId = {});
     bool renderPane(const QString &chatId, Pane &pane);
-    bool receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread, bool live = false);
+    bool receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread,
+                              bool live = false, bool telegram = false);
     void receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
                         const QJsonObject &details = {}, bool mayMarkUnread = false);
     bool observeIncoming(const QString &chatId, const QJsonObject &message, bool mayMarkUnread);
@@ -149,6 +168,12 @@ private:
     QString aliasForAddresses(const QStringList &addresses) const;
     QString messageText(const QJsonObject &message) const;
     QVariantMap replyQuote(const QString &chatId, Pane &pane, const QString &id);
+    void removeNetworkChats(bool telegram);
+    void handleTelegramReady(bool available, const QString &error);
+    void handleTelegramEvent(const QString &event, const QJsonObject &data);
+    void loadTelegramChats();
+    void markTelegramRead(const QString &id);
+    std::function<void()> fetchTelegramImage(const QString &id, qint64 sizeLimit, std::function<void(QByteArray)> finished);
 
     void startFeed();
     void handleFeedPacket(const QByteArray &packet);
@@ -157,6 +182,7 @@ private:
 
     QNetworkAccessManager m_network;
     WebSocketTransport m_socket;
+    TelegramTransport m_telegram;
     QSet<QNetworkReply *> m_requests;
     QUrl m_server;
     QString m_password;
@@ -166,11 +192,13 @@ private:
     int m_retryDelay = 2000;
     int m_heartbeatTimeout = 50000;
     quint64 m_connection = 0;
+    quint64 m_telegramGeneration = 0;
     quint64 m_paneGeneration = 0;
     quint64 m_renderRevision = 0;
     quint64 m_activity = 0;
     qint64 m_lastRecentSync = 0;
     qint64 m_unreadSince = 0;
+    qint64 m_telegramUnreadSince = 0;
     QHash<QString, Chat> m_chatData;
     QHash<QString, Pane> m_panes;
     QStringList m_paneOrder;
@@ -178,12 +206,14 @@ private:
     QList<Outgoing> m_acceptedOutgoing;
     QHash<QString, QString> m_contacts;
     QVariantMap m_contactAliases;
+    QVariantMap m_telegramAliases;
     QHash<QString, Error> m_sendErrors;
     QSet<QString> m_unreadChats;
     QSet<QString> m_seenIncoming;
     QQueue<QString> m_seenIncomingOrder;
     QVariantList m_chats;
     QString m_chatId;
+    QString m_telegramError;
     Error m_error = Error::None;
     bool m_loadingChats = false;
     bool m_reloadChats = false;
@@ -193,4 +223,8 @@ private:
     bool m_conversationsVisible = true;
     bool m_feedOpened = false;
     bool m_live = false;
+    bool m_telegramAuthorized = false;
+    bool m_telegramConnected = false;
+    bool m_telegramConnecting = false;
+    bool m_loadingTelegramChats = false;
 };

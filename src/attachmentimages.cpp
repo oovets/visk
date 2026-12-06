@@ -268,8 +268,8 @@ void AttachmentImages::closeFull() {
 
 void AttachmentImages::cancelFull() {
     ++m_fullRevision;
-    if (const auto reply = std::exchange(m_fullReply, {}))
-        reply->abort();
+    if (auto cancel = std::exchange(m_cancelFullRequest, {}))
+        cancel();
     m_fullSource = QUrl();
     m_fullFailed = false;
     QMutexLocker lock(&m_cache->mutex);
@@ -278,19 +278,19 @@ void AttachmentImages::cancelFull() {
 }
 
 void AttachmentImages::startFullRequest() {
-    if (m_fullId.isEmpty() || m_fullReply || m_fullDecodingRevision != 0)
+    if (m_fullId.isEmpty() || m_cancelFullRequest || m_fullDecodingRevision != 0)
         return;
     const auto revision = m_fullRevision.load();
-    m_fullReply = m_backend.fetchFullImage(m_fullId, [guard = QPointer<AttachmentImages>(this), revision](QByteArray bytes) {
+    m_cancelFullRequest = m_backend.fetchFullImage(m_fullId, [guard = QPointer<AttachmentImages>(this), revision](QByteArray bytes) {
         if (!guard || revision != guard->m_fullRevision)
             return;
-        guard->m_fullReply.clear();
+        guard->m_cancelFullRequest = {};
         if (bytes.isEmpty() || bytes.size() > maxFullEncodedBytes)
             guard->failFull();
         else
             guard->decodeFull(revision, std::move(bytes));
     });
-    if (!m_fullReply)
+    if (!m_cancelFullRequest)
         failFull();
 }
 

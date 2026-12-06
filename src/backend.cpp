@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSslError>
@@ -14,6 +15,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -32,6 +34,16 @@ constexpr qint64 replyParentLimit = 256 * 1024;
 constexpr qint64 imageDownloadLimit = 8 * 1024 * 1024;
 constexpr qint64 fullImageDownloadLimit = 48 * 1024 * 1024;
 constexpr int imageDownloadWidth = 800;
+
+bool isTelegram(QStringView id) {
+    return id.startsWith(u"tg:");
+}
+
+void saveTelegramEnabled(bool enabled) {
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    settings.setValue("telegramEnabled", enabled);
+}
 
 int httpStatus(const QNetworkReply *reply) {
     return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -224,7 +236,8 @@ bool chatAliases(QStringView first, QStringView second) {
 
 } // namespace
 
-Backend::Backend(QObject *parent) : QObject(parent) {
+Backend::Backend(QObject *parent, const QString &telegramProgram)
+    : QObject(parent), m_telegram(telegramProgram) {
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &Backend::startFeed);
     m_feedDeadline.setSingleShot(true);
@@ -238,12 +251,100 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     });
     m_recentSync.setInterval(recentSyncInterval);
     connect(&m_recentSync, &QTimer::timeout, this, &Backend::refreshOpenView);
+    connect(&m_telegram, &TelegramTransport::ready, this, &Backend::handleTelegramReady);
+    connect(&m_telegram, &TelegramTransport::eventReceived, this, &Backend::handleTelegramEvent);
+    connect(&m_telegram, &TelegramTransport::disconnected, this, [this](const QString &problem) {
+        handleTelegramReady(false, problem);
+        if (m_telegramAuthorized)
+            QTimer::singleShot(3000, this, [this] {
+                if (m_telegramAuthorized && !m_telegramConnected && !m_telegramConnecting)
+                    connectTelegram();
+            });
+    });
 }
 
 Backend::~Backend() {
+    m_telegram.disconnect(this);
+    m_telegram.stop();
     m_socket.close();
     for (auto *reply : m_requests)
         reply->disconnect(this);
+}
+
+bool Backend::live() const {
+    if (!m_chatId.isEmpty())
+        return isTelegram(m_chatId) ? m_telegramConnected : m_live;
+    return m_live || m_telegramConnected;
+}
+
+QString Backend::telegramError() const {
+    if (m_telegramError.isEmpty())
+        return {};
+    if (m_telegramError == "needs_login")
+        return tr("Sign in to Telegram before connecting.");
+    if (m_telegramError == "helper_missing")
+        return tr("Telegram support is not installed.");
+    return tr("Could not connect to Telegram.");
+}
+
+void Backend::restoreTelegram() {
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    if (settings.value("telegramEnabled").toBool())
+        connectTelegram();
+}
+
+void Backend::connectTelegram() {
+    if (m_telegramConnecting || m_telegramConnected)
+        return;
+    ++m_telegramGeneration;
+    m_telegramConnecting = true;
+    m_telegramError.clear();
+    emit telegramChanged();
+    m_telegram.start();
+}
+
+void Backend::disconnectTelegram() {
+    const bool wasConfigured = configured();
+    ++m_telegramGeneration;
+    m_telegramAuthorized = false;
+    m_telegramConnected = false;
+    m_telegramConnecting = false;
+    m_loadingTelegramChats = false;
+    m_telegramError.clear();
+    m_telegram.stop();
+    saveTelegramEnabled(false);
+    removeNetworkChats(true);
+    emit telegramChanged();
+    emit liveChanged();
+    if (wasConfigured != configured())
+        emit configuredChanged();
+}
+
+void Backend::handleTelegramReady(bool available, const QString &problem) {
+    const bool wasConfigured = configured();
+    m_telegramConnecting = false;
+    m_telegramConnected = available;
+    if (!available)
+        m_loadingTelegramChats = false;
+    m_telegramError = available ? QString{} : (problem.isEmpty() ? QStringLiteral("unavailable") : problem);
+    if (available) {
+        if (!m_telegramAuthorized)
+            m_telegramUnreadSince = QDateTime::currentMSecsSinceEpoch();
+        m_telegramAuthorized = true;
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+        settings.setFallbacksEnabled(false);
+        m_telegramAliases = settings.value("telegramContactAliases").toMap();
+        saveTelegramEnabled(true);
+        loadTelegramChats();
+        for (const auto &id : paneIds())
+            if (isTelegram(id))
+                loadMessages(id, false);
+    }
+    emit telegramChanged();
+    emit liveChanged();
+    if (wasConfigured != configured())
+        emit configuredChanged();
 }
 
 QVariantList Backend::messages() const {
@@ -278,7 +379,8 @@ bool Backend::canAliasActiveContact() const {
 
 QString Backend::contactAlias(const QString &chatId) const {
     const auto chat = m_chatData.constFind(chatId);
-    return chat == m_chatData.cend() ? QString{} : m_contactAliases.value(contactAliasKey(*chat)).toString();
+    const auto &aliases = isTelegram(chatId) ? m_telegramAliases : m_contactAliases;
+    return chat == m_chatData.cend() ? QString{} : aliases.value(contactAliasKey(*chat)).toString();
 }
 
 bool Backend::setContactAlias(const QString &chatId, const QString &alias) {
@@ -289,10 +391,12 @@ bool Backend::setContactAlias(const QString &chatId, const QString &alias) {
     const auto name = alias.trimmed();
     if (key.isEmpty() || name.size() > 100)
         return false;
-    if (m_contactAliases.value(key).toString() == name)
+    const bool telegram = isTelegram(chatId);
+    auto &aliases = telegram ? m_telegramAliases : m_contactAliases;
+    if (aliases.value(key).toString() == name)
         return true;
 
-    auto updated = m_contactAliases;
+    auto updated = aliases;
     if (name.isEmpty())
         updated.remove(key);
     else
@@ -300,7 +404,7 @@ bool Backend::setContactAlias(const QString &chatId, const QString &alias) {
 
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
     settings.setFallbacksEnabled(false);
-    const auto settingsKey = aliasSettingsKey(m_server);
+    const auto settingsKey = telegram ? QStringLiteral("telegramContactAliases") : aliasSettingsKey(m_server);
     if (updated.isEmpty())
         settings.remove(settingsKey);
     else
@@ -309,7 +413,7 @@ bool Backend::setContactAlias(const QString &chatId, const QString &alias) {
     if (settings.status() != QSettings::NoError)
         return false;
 
-    m_contactAliases = std::move(updated);
+    aliases = std::move(updated);
     rebuildChats();
     rebuildMessages();
     return true;
@@ -317,7 +421,7 @@ bool Backend::setContactAlias(const QString &chatId, const QString &alias) {
 
 bool Backend::loading() const {
     const auto pane = m_panes.constFind(m_chatId);
-    return pane == m_panes.cend() ? m_loadingChats : pane->loading;
+    return pane == m_panes.cend() ? m_loadingChats || m_loadingTelegramChats : pane->loading;
 }
 
 QString Backend::error() const {
@@ -390,15 +494,8 @@ bool Backend::openConnection(const QString &url, const QString &password) {
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
     settings.setFallbacksEnabled(false);
     m_contactAliases = settings.value(aliasSettingsKey(m_server)).toMap();
-    m_chats.clear();
-    m_chatData.clear();
-    m_unreadChats.clear();
-    m_seenIncoming.clear();
-    m_seenIncomingOrder.clear();
     m_unreadSince = QDateTime::currentMSecsSinceEpoch();
     m_contacts.clear();
-    m_sendErrors.clear();
-    m_acceptedOutgoing.clear();
     m_loadingChats = false;
     m_reloadChats = false;
     m_loadingRecent = false;
@@ -406,11 +503,36 @@ bool Backend::openConnection(const QString &url, const QString &password) {
     m_loadingContacts = false;
     m_contactsLoaded = false;
     m_retryDelay = initialRetryDelay;
-    closeChat();
+    removeNetworkChats(false);
     emit configuredChanged();
-    emit chatsChanged();
+    for (auto &pane : m_panes)
+        pane.messageRevision = ++m_renderRevision;
+    emit panesChanged();
     loadChats();
     return true;
+}
+
+void Backend::removeNetworkChats(bool telegram) {
+    const auto belongs = [telegram](const QString &id) { return isTelegram(id) == telegram; };
+    for (const auto &id : m_paneOrder) {
+        if (belongs(id))
+            m_panes.remove(id);
+    }
+    m_paneOrder.removeIf(belongs);
+    m_chatData.removeIf([&](QHash<QString, Chat>::const_iterator entry) { return belongs(entry.key()); });
+    m_unreadChats.removeIf(belongs);
+    m_seenIncoming.removeIf(belongs);
+    m_seenIncomingOrder.removeIf(belongs);
+    m_sendErrors.removeIf([&](QHash<QString, Error>::const_iterator entry) { return belongs(entry.key()); });
+    m_acceptedOutgoing.removeIf([&](const Outgoing &message) { return belongs(message.chatId); });
+    if (m_chatId.isEmpty() || belongs(m_chatId)) {
+        if (m_paneOrder.isEmpty())
+            closeChat();
+        else
+            activatePane(m_paneOrder.constFirst());
+    }
+    rebuildChats();
+    emit panesChanged();
 }
 
 void Backend::openChat(const QString &id) {
@@ -460,6 +582,7 @@ void Backend::activatePane(const QString &id) {
     emit chatChanged();
     emit messagesChanged();
     emit loadingChanged();
+    emit liveChanged();
 }
 
 void Backend::closeSplit() {
@@ -480,17 +603,22 @@ void Backend::closeChat() {
     emit messagesChanged();
     emit panesChanged();
     emit loadingChanged();
+    emit liveChanged();
 }
 
 void Backend::refresh() {
     if (!configured())
         return;
     setError(Error::None);
-    loadChats();
-    loadContacts();
+    if (blueBubblesConfigured()) {
+        loadChats();
+        loadContacts();
+    }
+    if (m_telegramConnected)
+        loadTelegramChats();
     loadOpenedMessages(true);
     loadRecentMessages();
-    if (!live() && !m_feedDeadline.isActive())
+    if (blueBubblesConfigured() && !m_live && !m_feedDeadline.isActive())
         startFeed();
 }
 
@@ -498,6 +626,7 @@ void Backend::retranslate() {
     rebuildChats();
     rebuildMessages();
     emit errorChanged();
+    emit telegramChanged();
 }
 
 QUrl Backend::endpoint(const QString &path) const {
@@ -517,13 +646,44 @@ bool Backend::openLink(const QString &url) const {
 }
 
 bool Backend::fetchImage(const QString &id, std::function<void(QByteArray)> finished) {
+    if (id.startsWith("tgfile:"))
+        return bool(fetchTelegramImage(id, imageDownloadLimit, std::move(finished)));
     return fetchAttachmentImage(id, imageDownloadWidth, imageDownloadLimit, std::move(finished)) != nullptr;
 }
 
-QNetworkReply *Backend::fetchFullImage(const QString &id, std::function<void(QByteArray)> finished) {
+std::function<void()> Backend::fetchFullImage(const QString &id, std::function<void(QByteArray)> finished) {
+    if (id.startsWith("tgfile:"))
+        return fetchTelegramImage(id, fullImageDownloadLimit, std::move(finished));
     // Omit resizing so BlueBubbles keeps the full dimensions while still
     // converting formats such as HEIC that Qt may not be able to display.
-    return fetchAttachmentImage(id, 0, fullImageDownloadLimit, std::move(finished));
+    const QPointer<QNetworkReply> reply = fetchAttachmentImage(id, 0, fullImageDownloadLimit, std::move(finished));
+    if (!reply)
+        return {};
+    return [reply] {
+        if (reply)
+            reply->abort();
+    };
+}
+
+std::function<void()> Backend::fetchTelegramImage(const QString &id, qint64 sizeLimit,
+                                                  std::function<void(QByteArray)> finished) {
+    if (!m_telegramConnected || !hasImageAttachment(id))
+        return {};
+
+    auto canceled = std::make_shared<bool>(false);
+    m_telegram.request("attachment", {{"attachmentGuid", id}, {"limit", sizeLimit}},
+                       [canceled, sizeLimit, finished = std::move(finished)](QJsonValue data, QString failure) {
+        if (*canceled)
+            return;
+        const auto encoded = data.toObject().value("base64").toString();
+        if (!failure.isEmpty() || encoded.size() > 4 * ((sizeLimit + 2) / 3)) {
+            finished({});
+            return;
+        }
+        auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        finished(decoded && decoded.decoded.size() <= sizeLimit ? std::move(decoded.decoded) : QByteArray{});
+    });
+    return [canceled] { *canceled = true; };
 }
 
 bool Backend::hasImageAttachment(const QString &id) const {
@@ -534,14 +694,16 @@ bool Backend::hasImageAttachment(const QString &id) const {
             return attachment.value("guid").toString() == id && isImageAttachment(attachment);
         });
     };
-    return std::any_of(m_panes.cbegin(), m_panes.cend(), [&](const Pane &pane) {
-        return std::any_of(pane.messages.cbegin(), pane.messages.cend(), belongsToChat);
-    });
+    const bool telegram = id.startsWith("tgfile:");
+    for (auto pane = m_panes.cbegin(); pane != m_panes.cend(); ++pane)
+        if (isTelegram(pane.key()) == telegram && std::any_of(pane->messages.cbegin(), pane->messages.cend(), belongsToChat))
+            return true;
+    return false;
 }
 
 QNetworkReply *Backend::fetchAttachmentImage(const QString &id, int width, qint64 sizeLimit,
                                            std::function<void(QByteArray)> finished) {
-    if (!configured() || !hasImageAttachment(id))
+    if (!blueBubblesConfigured() || !hasImageAttachment(id))
         return nullptr;
 
     const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
@@ -600,6 +762,8 @@ QNetworkReply *Backend::request(const QUrl &url, const QByteArray &method, const
 }
 
 void Backend::loadChats() {
+    if (!blueBubblesConfigured())
+        return;
     if (m_loadingChats) {
         m_reloadChats = true;
         return;
@@ -622,33 +786,7 @@ void Backend::loadChats() {
             if (m_chatId.isEmpty())
                 setError(denied ? Error::Password : Error::Chats);
         } else {
-            QHash<QString, Chat> chats;
-            qsizetype order = 0;
-            for (const auto &value : results.toArray()) {
-                const auto data = value.toObject();
-                const QString id = data.value("guid").toString();
-                if (id.isEmpty())
-                    continue;
-
-                Chat entry = {data, data.value("lastMessage").toObject(), 0, order++};
-                const auto existing = m_chatData.constFind(id);
-                if (existing != m_chatData.cend() &&
-                    (isReaction(entry.latest) || existing->activity > revision
-                     || createdAt(existing->latest) > createdAt(entry.latest))) {
-                    entry.latest = existing->latest;
-                    entry.activity = existing->activity;
-                }
-                observeIncoming(id, entry.latest, createdAt(entry.latest) > m_unreadSince);
-                chats.insert(id, entry);
-            }
-            // Keep conversations the user is reading or still needs to see, and any
-            // activity received while this response was in flight.
-            for (auto it = m_chatData.cbegin(); it != m_chatData.cend(); ++it) {
-                if ((m_panes.contains(it.key()) || it->observedOnly || it->activity > revision || m_unreadChats.contains(it.key()))
-                    && !chats.contains(it.key()))
-                    chats.insert(it.key(), it.value());
-            }
-            m_chatData = std::move(chats);
+            mergeChats(results.toArray(), false, revision);
             if (m_error == Error::Chats || m_error == Error::Password)
                 setError(Error::None);
             rebuildChats();
@@ -667,8 +805,95 @@ void Backend::loadChats() {
     });
 }
 
+void Backend::mergeChats(const QJsonArray &rows, bool telegram, quint64 revision) {
+    QHash<QString, Chat> chats;
+    qsizetype order = 0;
+    for (const auto &value : rows) {
+        const auto data = value.toObject();
+        const auto id = data.value("guid").toString();
+        if (id.isEmpty() || isTelegram(id) != telegram)
+            continue;
+
+        Chat entry = {data, data.value("lastMessage").toObject(), 0, order++};
+        const auto existing = m_chatData.constFind(id);
+        if (existing != m_chatData.cend() &&
+            (isReaction(entry.latest) || existing->activity > revision
+             || createdAt(existing->latest) > createdAt(entry.latest))) {
+            entry.latest = existing->latest;
+            entry.activity = existing->activity;
+        }
+        if (telegram && !(m_conversationsVisible && m_recentSync.isActive() && m_panes.contains(id))) {
+            const auto unread = data.value("unreadCount").toInt();
+            const bool newerSnapshot = existing == m_chatData.cend()
+                || (existing->activity <= revision
+                    && (unread > existing->details.value("unreadCount").toInt()
+                        || createdAt(entry.latest) > createdAt(existing->latest)
+                        || entry.latest.value("text") != existing->latest.value("text")));
+            if (unread > 0 && newerSnapshot)
+                m_unreadChats.insert(id);
+        }
+        observeIncoming(id, entry.latest, createdAt(entry.latest) > (telegram ? m_telegramUnreadSince : m_unreadSince));
+        chats.insert(id, entry);
+    }
+
+    // A snapshot only replaces the network it came from. Keep visible chats,
+    // unread rows, and newer activity even if they fell outside its page.
+    for (auto it = m_chatData.cbegin(); it != m_chatData.cend(); ++it) {
+        if ((isTelegram(it.key()) != telegram || m_panes.contains(it.key()) || it->observedOnly
+             || it->activity > revision || m_unreadChats.contains(it.key())) && !chats.contains(it.key()))
+            chats.insert(it.key(), it.value());
+    }
+    m_chatData = std::move(chats);
+}
+
+void Backend::loadTelegramChats() {
+    if (!m_telegramConnected || m_loadingTelegramChats)
+        return;
+    m_loadingTelegramChats = true;
+    emit loadingChanged();
+    m_telegram.request("chats", {{"limit", chatLimit}},
+                       [this, revision = m_activity, generation = m_telegramGeneration](QJsonValue data, QString failure) {
+        if (generation != m_telegramGeneration)
+            return;
+        m_loadingTelegramChats = false;
+        if (m_telegramConnected && failure.isEmpty() && data.isArray()) {
+            mergeChats(data.toArray(), true, revision);
+            rebuildChats();
+            rebuildMessages();
+        }
+        emit loadingChanged();
+    });
+}
+
+void Backend::handleTelegramEvent(const QString &event, const QJsonObject &data) {
+    if (!m_telegramConnected)
+        return;
+    if (event == "resync") {
+        loadTelegramChats();
+        for (const auto &id : paneIds())
+            if (isTelegram(id))
+                loadMessages(id, false);
+        return;
+    }
+    if (event != "new-message" && event != "updated-message")
+        return;
+    const auto chatId = data.value("chatGuid").toString();
+    if (!isTelegram(chatId))
+        return;
+    const bool known = m_chatData.contains(chatId);
+    if (receiveRoutedMessage(data, m_activity, event == "new-message", true, true))
+        rebuildMessages();
+    if (!known)
+        loadTelegramChats();
+}
+
+void Backend::markTelegramRead(const QString &id) {
+    if (m_telegramConnected && isTelegram(id))
+        m_telegram.request("markRead", {{"chatGuid", id}}, {});
+}
+
 void Backend::loadContacts() {
-    if (m_loadingContacts)
+    if (!blueBubblesConfigured() || m_loadingContacts)
         return;
     m_loadingContacts = true;
     request(endpoint("/api/v1/contact/query"), "POST", "{}", "application/json", requestTimeout,
@@ -723,7 +948,8 @@ void Backend::loadOpenedMessages(bool reportErrors) {
 
 void Backend::loadMessages(const QString &chatId, bool reportErrors) {
     auto pane = m_panes.find(chatId);
-    if (pane == m_panes.end())
+    const bool telegram = isTelegram(chatId);
+    if (pane == m_panes.end() || (telegram ? !m_telegramConnected : !blueBubblesConfigured()))
         return;
     if (pane->loading) {
         pane->reload = true;
@@ -731,121 +957,149 @@ void Backend::loadMessages(const QString &chatId, bool reportErrors) {
     }
     pane->loading = true;
 
-    const QString chatPath = "/api/v1/chat/" + QString::fromLatin1(QUrl::toPercentEncoding(chatId));
-    QUrl url = endpoint(chatPath + "/message");
-    QUrlQuery query(url);
-    query.addQueryItem("limit", QString::number(messageLimit));
-    query.addQueryItem("with", "attachments");
-    query.addQueryItem("withAttachments", "true");
-    query.addQueryItem("includeAttachments", "true");
-    url.setQuery(query);
+    const auto complete = [this, chatId, generation = pane->generation, revision = m_activity,
+                           reportErrors](const QJsonArray &rows, Error failure) {
+        finishHistory(chatId, generation, revision, reportErrors, rows, failure);
+    };
+    if (telegram) {
+        m_telegram.request("messages", {{"chatGuid", chatId}, {"limit", messageLimit}},
+                           [complete](QJsonValue data, QString failure) {
+            complete(data.toArray(), failure.isEmpty() && data.isArray() ? Error::None : Error::Messages);
+        });
+    } else {
+        const auto chatPath = "/api/v1/chat/" + QString::fromLatin1(QUrl::toPercentEncoding(chatId));
+        auto url = endpoint(chatPath + "/message");
+        QUrlQuery query(url);
+        query.addQueryItem("limit", QString::number(messageLimit));
+        query.addQueryItem("with", "attachments");
+        query.addQueryItem("withAttachments", "true");
+        query.addQueryItem("includeAttachments", "true");
+        url.setQuery(query);
 
-    request(url, "GET", {}, {}, requestTimeout,
-            [this, chatId, generation = pane->generation, revision = m_activity, reportErrors](QNetworkReply *reply) {
-        auto pane = m_panes.find(chatId);
-        if (pane == m_panes.end() || pane->generation != generation)
-            return;
-        pane->loading = false;
-        const auto reload = std::exchange(pane->reload, false);
-
-        const auto root = QJsonDocument::fromJson(reply->readAll()).object();
-        const auto results = arrayResult(root, "messages");
-        if (!succeeded(reply) || !results.isArray() || appError(root)) {
-            if (reportErrors) {
-                const auto failure = rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages;
-                pane->historyError = failure;
-                if (chatId == m_chatId)
-                    setError(failure);
-            }
-            rebuildMessages(chatId);
-        } else {
-            QJsonObject latest;
-            QList<QPair<QJsonObject, bool>> observed;
-            const auto rows = results.toArray();
-            // BlueBubbles returns a newest-first page. Fold tapbacks oldest
-            // first even when their timestamp and row ID are unavailable.
-            for (auto i = rows.size(); i > 0; --i) {
-                const auto message = rows.at(i - 1).toObject();
-                if (isReaction(message))
-                    pane->tapbacks.apply(message, revision);
-            }
-            for (const auto &value : rows) {
-                auto message = value.toObject();
-                const auto id = message.value("guid").toString();
-                if (id.isEmpty() || isReaction(message))
-                    continue;
-                const auto existing = pane->messages.constFind(id);
-                const bool newMessage = existing == pane->messages.cend();
-                if (newMessage)
-                    confirmOutgoing(chatId, message);
-                observed.append({message, newMessage && createdAt(message) > m_unreadSince});
-                quint64 activity = 0;
-                if (!newMessage && existing->activity > revision) {
-                    applyFields(message, existing->data);
-                    activity = existing->activity;
-                }
-                pane->messages[id] = {message, activity};
-                if (latest.isEmpty() || createdAt(message) > createdAt(latest))
-                    latest = message;
-            }
-            pane->historyError = Error::None;
-            if (chatId == m_chatId && m_error == Error::Messages)
-                setError(Error::None);
-            bool unreadChanged = false;
-            for (const auto &[message, mayMarkUnread] : observed)
-                unreadChanged |= observeIncoming(chatId, message, mayMarkUnread);
-            rebuildMessages(chatId);
-            if (!latest.isEmpty())
-                receiveMessage(latest, chatId, revision);
-            if (unreadChanged)
-                rebuildChats();
-        }
-        if (chatId == m_chatId)
-            emit loadingChanged();
-        emit panesChanged();
-        if (reload)
-            loadMessages(chatId, true);
-    });
+        request(url, "GET", {}, {}, requestTimeout, [complete](QNetworkReply *reply) {
+            const auto root = QJsonDocument::fromJson(reply->readAll()).object();
+            const auto results = arrayResult(root, "messages");
+            const auto failure = rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages;
+            complete(results.toArray(), succeeded(reply) && results.isArray() && !appError(root) ? Error::None : failure);
+        });
+    }
     if (chatId == m_chatId)
         emit loadingChanged();
     emit panesChanged();
 }
 
+void Backend::finishHistory(const QString &chatId, quint64 generation, quint64 revision,
+                            bool reportErrors, const QJsonArray &rows, Error failure) {
+    auto pane = m_panes.find(chatId);
+    if (pane == m_panes.end() || pane->generation != generation)
+        return;
+    pane->loading = false;
+    const auto reload = std::exchange(pane->reload, false);
+
+    if (failure != Error::None) {
+        if (reportErrors) {
+            pane->historyError = failure;
+            if (chatId == m_chatId)
+                setError(failure);
+        }
+        rebuildMessages(chatId);
+    } else {
+        QJsonObject latest;
+        QList<QPair<QJsonObject, bool>> observed;
+        const auto unreadSince = isTelegram(chatId) ? m_telegramUnreadSince : m_unreadSince;
+        // BlueBubbles returns a newest-first page. Fold tapbacks oldest first.
+        for (auto i = rows.size(); i > 0; --i) {
+            const auto message = rows.at(i - 1).toObject();
+            if (isReaction(message))
+                pane->tapbacks.apply(message, revision);
+        }
+        for (const auto &value : rows) {
+            auto message = value.toObject();
+            const auto id = message.value("guid").toString();
+            if (id.isEmpty() || isReaction(message))
+                continue;
+            const auto existing = pane->messages.constFind(id);
+            const bool newMessage = existing == pane->messages.cend();
+            if (newMessage)
+                confirmOutgoing(chatId, message);
+            observed.append({message, newMessage && createdAt(message) > unreadSince});
+            quint64 activity = 0;
+            if (!newMessage && existing->activity > revision) {
+                applyFields(message, existing->data);
+                activity = existing->activity;
+            }
+            pane->messages[id] = {message, activity};
+            if (latest.isEmpty() || createdAt(message) > createdAt(latest))
+                latest = message;
+        }
+        pane->historyError = Error::None;
+        if (chatId == m_chatId && m_error == Error::Messages)
+            setError(Error::None);
+        bool unreadChanged = false;
+        for (const auto &[message, mayMarkUnread] : observed)
+            unreadChanged |= observeIncoming(chatId, message, mayMarkUnread);
+        rebuildMessages(chatId);
+        if (!latest.isEmpty())
+            receiveMessage(latest, chatId, revision);
+        if (unreadChanged)
+            rebuildChats();
+    }
+    if (chatId == m_chatId)
+        emit loadingChanged();
+    emit panesChanged();
+    if (reload)
+        loadMessages(chatId, true);
+}
+
 void Backend::loadReplyParent(const QString &chatId, Pane &pane, const QString &id) {
     // An empty entry records an attempted lookup for this open conversation.
     pane.replyParents.insert(id, {});
+    const auto complete = [this, id, chatId, generation = pane.generation](const QJsonObject &original) {
+        storeReplyParent(chatId, generation, id, original);
+    };
+    if (isTelegram(chatId)) {
+        m_telegram.request("message", {{"chatGuid", chatId}, {"messageGuid", id}},
+                           [complete](QJsonValue data, QString failure) {
+            if (failure.isEmpty())
+                complete(data.toObject());
+        });
+        return;
+    }
     const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
     auto url = endpoint("/api/v1/message/" + encodedId);
     QUrlQuery query(url);
     query.addQueryItem("with", "chats,attachments");
     url.setQuery(query);
 
-    request(url, "GET", {}, {}, requestTimeout,
-            [this, id, chatId, generation = pane.generation](QNetworkReply *reply) {
-        auto pane = m_panes.find(chatId);
-        if (pane == m_panes.end() || pane->generation != generation)
+    request(url, "GET", {}, {}, requestTimeout, [complete](QNetworkReply *reply) {
+        if (!succeeded(reply) || reply->bytesAvailable() > replyParentLimit)
             return;
-        const auto cached = pane->replyParents.constFind(id);
-        if (cached == pane->replyParents.cend() || !cached->isEmpty()
-            || !succeeded(reply) || reply->bytesAvailable() > replyParentLimit)
-            return;
-
         const auto root = QJsonDocument::fromJson(reply->readAll()).object();
-        const auto original = root.value("data").toObject();
-        if (appError(root) || original.value("guid").toString() != id || isReaction(original))
-            return;
-
-        const auto chats = original.value("chats").toArray();
-        const auto belongsToChat = [this, &chatId](const QJsonValue &chat) {
-            return resolveEventChat(chat.toObject().value("guid").toString()) == chatId;
-        };
-        if (resolveEventChat(original.value("chatGuid").toString()) != chatId
-            && !std::any_of(chats.cbegin(), chats.cend(), belongsToChat))
-            return;
-
-        pane->replyParents.insert(id, original);
-        rebuildMessages(chatId);
+        if (!appError(root))
+            complete(root.value("data").toObject());
     }, replyParentLimit);
+}
+
+void Backend::storeReplyParent(const QString &chatId, quint64 generation, const QString &id,
+                              const QJsonObject &original) {
+    auto pane = m_panes.find(chatId);
+    if (pane == m_panes.end() || pane->generation != generation
+        || original.value("guid").toString() != id || isReaction(original))
+        return;
+    const auto cached = pane->replyParents.constFind(id);
+    if (cached == pane->replyParents.cend() || !cached->isEmpty())
+        return;
+
+    const auto chats = original.value("chats").toArray();
+    const auto belongsToChat = [this, &chatId](const QJsonValue &chat) {
+        return resolveEventChat(chat.toObject().value("guid").toString()) == chatId;
+    };
+    if (resolveEventChat(original.value("chatGuid").toString()) != chatId
+        && !std::any_of(chats.cbegin(), chats.cend(), belongsToChat))
+        return;
+
+    pane->replyParents.insert(id, original);
+    rebuildMessages(chatId);
 }
 
 void Backend::refreshOpenView() {
@@ -859,7 +1113,7 @@ void Backend::refreshOpenView() {
 }
 
 void Backend::loadRecentMessages() {
-    if (!configured() || m_loadingRecent || m_error == Error::Password || (m_loadingChats && m_chatData.isEmpty()))
+    if (!blueBubblesConfigured() || m_loadingRecent || m_error == Error::Password || (m_loadingChats && m_chatData.isEmpty()))
         return;
 
     // The Mac's database can expose a message without emitting a live event.
@@ -903,6 +1157,10 @@ void Backend::loadRecentMessages() {
 bool Backend::send(const QString &text) {
     if (m_chatId.isEmpty() || text.trimmed().isEmpty())
         return false;
+    if (isTelegram(m_chatId) ? !m_telegramConnected : !blueBubblesConfigured()) {
+        setError(Error::Send);
+        return false;
+    }
     const bool start = !sending();
     m_outgoing.enqueue({m_chatId, QUuid::createUuid().toString(QUuid::WithoutBraces), text,
                         QDateTime::currentMSecsSinceEpoch()});
@@ -921,42 +1179,61 @@ void Backend::sendNext() {
         return;
     auto &next = m_outgoing.head();
     next.startedAt = QDateTime::currentMSecsSinceEpoch();
+    const auto tempId = next.tempId;
+    if (isTelegram(next.chatId)) {
+        m_telegram.request("send", {{"chatGuid", next.chatId}, {"text", next.text}, {"echoGuid", tempId}},
+                           [this, tempId](QJsonValue data, QString failure) {
+            finishSend(tempId, data.toObject(), failure.isEmpty() ? Error::None : Error::Send,
+                       failure == "unavailable" || failure == "timeout");
+        });
+        return;
+    }
+
     const auto payload = json({
         {"chatGuid", next.chatId},
         {"message", next.text},
         {"method", "apple-script"},
-        {"tempGuid", next.tempId},
+        {"tempGuid", tempId},
     });
-    request(endpoint("/api/v1/message/text"), "POST", payload, "application/json", requestTimeout, [this](QNetworkReply *reply) {
-        const auto sent = m_outgoing.dequeue();
+    request(endpoint("/api/v1/message/text"), "POST", payload, "application/json", requestTimeout,
+            [this, tempId](QNetworkReply *reply) {
         const auto result = QJsonDocument::fromJson(reply->readAll()).object();
         auto message = result.value("data").toObject();
         const bool hasMessage = !message.value("guid").toString().isEmpty();
         const int status = result.value("status").toInt();
         const bool ok = succeeded(reply) && !appError(result) && (hasMessage || (status >= 200 && status < 300));
-        if (ok && hasMessage) {
-            message.insert("isFromMe", true);
-            receiveMessage(message, sent.chatId, m_activity);
-        } else if (ok && !sent.confirmed) {
-            // Some compatible servers acknowledge the send without a message GUID.
-            m_acceptedOutgoing.append(sent);
-            while (m_acceptedOutgoing.size() > messageLimit)
-                m_acceptedOutgoing.removeFirst();
-            loadMessages(sent.chatId, false);
-            loadRecentMessages();
-        } else if (!ok && !(sent.confirmed && !httpStatus(reply))) {
-            const auto failure = rejected(reply) || status == 401 || status == 403 ? Error::Password : Error::Send;
-            m_sendErrors.insert(sent.chatId, failure);
-            if (m_chatId == sent.chatId)
-                setError(failure);
-            emit sendFailed(sent.chatId, sent.text);
-        }
-        rebuildMessages();
-        if (sending())
-            sendNext();
-        else
-            emit sendingChanged();
+        const auto failure = rejected(reply) || status == 401 || status == 403 ? Error::Password : Error::Send;
+        finishSend(tempId, std::move(message), ok ? Error::None : failure, !httpStatus(reply));
     });
+}
+
+void Backend::finishSend(const QString &tempId, QJsonObject message, Error failure, bool uncertain) {
+    if (m_outgoing.isEmpty() || m_outgoing.head().tempId != tempId)
+        return;
+    const auto sent = m_outgoing.dequeue();
+    const bool ok = failure == Error::None;
+    if (ok && !message.value("guid").toString().isEmpty()) {
+        message.insert("isFromMe", true);
+        receiveMessage(message, sent.chatId, m_activity);
+    } else if (ok && !sent.confirmed) {
+        // A send may be acknowledged before its canonical message arrives.
+        m_acceptedOutgoing.append(sent);
+        while (m_acceptedOutgoing.size() > messageLimit)
+            m_acceptedOutgoing.removeFirst();
+        loadMessages(sent.chatId, false);
+        if (!isTelegram(sent.chatId))
+            loadRecentMessages();
+    } else if (!ok && !(sent.confirmed && uncertain)) {
+        m_sendErrors.insert(sent.chatId, failure);
+        if (m_chatId == sent.chatId)
+            setError(failure);
+        emit sendFailed(sent.chatId, sent.text);
+    }
+    rebuildMessages();
+    if (sending())
+        sendNext();
+    else
+        emit sendingChanged();
 }
 
 bool Backend::Outgoing::matches(const QString &chat, const QJsonObject &message) const {
@@ -968,7 +1245,8 @@ bool Backend::Outgoing::matches(const QString &chat, const QJsonObject &message)
     const auto date = ::createdAt(message);
     // Older servers omit tempGuid in live events. Only consider an echo very
     // close to the active send, never a message still waiting in the queue.
-    return date >= startedAt - 10000 && date <= startedAt + requestTimeout
+    const int echoWindow = isTelegram(chatId) ? 45000 : requestTimeout;
+    return date >= startedAt - 10000 && date <= startedAt + echoWindow
         && message.value("text").toString() == text;
 }
 
@@ -1009,6 +1287,9 @@ QString Backend::contactName(const QString &address) const {
 QString Backend::contactAliasKey(const Chat &chat) const {
     if (isGroupChat(chat.details))
         return {};
+    const auto id = chat.details.value("guid").toString();
+    if (isTelegram(id))
+        return id;
     QString first;
     for (const auto &address : directAddresses(chat.details)) {
         const auto key = addressKey(address);
@@ -1044,6 +1325,15 @@ QString Backend::chatName(const Chat &entry) const {
     const auto participants = chat.value("participants").toArray();
     const auto displayName = chat.value("displayName").toString().trimmed();
     const auto identifier = chat.value("chatIdentifier").toString();
+    if (isTelegram(chat.value("guid").toString())) {
+        const auto alias = m_telegramAliases.value(contactAliasKey(entry)).toString();
+        if (!alias.isEmpty())
+            return alias;
+        if (!displayName.isEmpty())
+            return displayName;
+        const auto sender = contactDisplayName(entry.latest.value("handle").toObject());
+        return sender.isEmpty() ? tr("Unknown conversation") : sender;
+    }
     if (!isGroupChat(chat)) {
         auto addresses = directAddresses(chat);
         if (const auto alias = aliasForAddresses(addresses); !alias.isEmpty())
@@ -1191,11 +1481,24 @@ void Backend::rebuildMessages(const QString &chatId) {
 }
 
 bool Backend::renderPane(const QString &chatId, Pane &pane) {
+    const bool telegram = isTelegram(chatId);
     QList<QString> keys = pane.messages.keys();
-    std::sort(keys.begin(), keys.end(), [&pane](const QString &a, const QString &b) {
+    std::sort(keys.begin(), keys.end(), [&pane, telegram](const QString &a, const QString &b) {
         const auto first = createdAt(pane.messages.value(a).data);
         const auto second = createdAt(pane.messages.value(b).data);
-        return first != second ? first < second : a < b;
+        if (first != second)
+            return first < second;
+        if (telegram) {
+            bool aNumeric = false;
+            bool bNumeric = false;
+            const auto aId = a.section(':', -1).toLongLong(&aNumeric);
+            const auto bId = b.section(':', -1).toLongLong(&bNumeric);
+            if (aNumeric != bNumeric)
+                return aNumeric;
+            if (aNumeric && aId != bId)
+                return aId < bId;
+        }
+        return a < b;
     });
     const auto discardCount = std::max<qsizetype>(0, keys.size() - messageLimit);
 
@@ -1219,15 +1522,25 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
         if (!target.isEmpty() && target != id && validResourceId(target)) {
             replyTargets.insert(target);
             quote = replyQuote(chatId, pane, target);
+            const auto excerpt = message.value("replyQuote").toString().simplified();
+            if (telegram && !excerpt.isEmpty())
+                quote.insert("text", excerpt);
         }
         const bool mine = message.value("isFromMe").toBool();
         const auto date = createdAt(message);
+        auto reactions = pane.tapbacks.forMessage(id);
+        if (telegram) {
+            const auto counts = message.value("reactionCounts").toObject();
+            for (auto reaction = counts.constBegin(); reaction != counts.constEnd() && reactions.size() < 24; ++reaction)
+                if (!reaction.key().isEmpty() && reaction.key().size() <= 32 && reaction.value().toInt() > 0)
+                    reactions.append(QVariantMap{{"emoji", reaction.key()}, {"count", reaction.value().toInt()}});
+        }
         messages.append(QVariantMap{
             {"id", id},
             {"text", text},
             {"styledText", MessageLinks::styledText(text)},
             {"images", images},
-            {"reactions", pane.tapbacks.forMessage(id)},
+            {"reactions", reactions},
             {"reply", quote},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
@@ -1272,7 +1585,8 @@ QString Backend::resolveEventChat(const QString &id) const {
     return match.isEmpty() ? id : match;
 }
 
-bool Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread, bool live) {
+bool Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread,
+                                   bool live, bool telegram) {
     auto destinations = message.value("chats").toArray();
     if (const auto id = message.value("chatGuid").toString(); !id.isEmpty())
         destinations.append(QJsonObject{{"guid", id}});
@@ -1282,7 +1596,7 @@ bool Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision,
     for (const auto &value : destinations) {
         const auto details = value.toObject();
         const auto id = resolveEventChat(details.value("guid").toString());
-        if (!id.isEmpty() && !delivered.contains(id)) {
+        if (!id.isEmpty() && isTelegram(id) == telegram && !delivered.contains(id)) {
             delivered.insert(id);
             if (tapback) {
                 if (auto pane = m_panes.find(id); pane != m_panes.end())
@@ -1366,8 +1680,12 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
     if (m_seenIncomingOrder.size() > seenIncomingLimit)
         m_seenIncoming.remove(m_seenIncomingOrder.dequeue());
 
-    if (!mayMarkUnread || (m_conversationsVisible && m_recentSync.isActive() && m_panes.contains(chatId)))
+    if (!mayMarkUnread)
         return false;
+    if (m_conversationsVisible && m_recentSync.isActive() && m_panes.contains(chatId)) {
+        markTelegramRead(chatId);
+        return false;
+    }
 
     const auto body = messageText(message).simplified();
     if (body.isEmpty())
@@ -1376,7 +1694,8 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
     const bool unreadChanged = !m_unreadChats.contains(chatId);
     m_unreadChats.insert(chatId);
     const auto chat = m_chatData.constFind(chatId);
-    auto sender = chat == m_chatData.cend() ? aliasForAddresses({directAddress(chatId)}) : contactAlias(chatId);
+    auto sender = chat == m_chatData.cend() && !isTelegram(chatId)
+        ? aliasForAddresses({directAddress(chatId)}) : contactAlias(chatId);
     if (sender.isEmpty())
         sender = handleName(message.value("handle").toObject());
     if (sender.isEmpty())
@@ -1389,14 +1708,18 @@ void Backend::clearOpenedUnread() {
     if (!m_conversationsVisible || !m_recentSync.isActive())
         return;
     bool changed = false;
-    for (const auto &id : m_paneOrder)
-        changed |= m_unreadChats.remove(id);
+    for (const auto &id : m_paneOrder) {
+        if (m_unreadChats.remove(id)) {
+            markTelegramRead(id);
+            changed = true;
+        }
+    }
     if (changed)
         rebuildChats();
 }
 
 void Backend::startFeed() {
-    if (!configured())
+    if (!blueBubblesConfigured())
         return;
     stopFeed();
     QUrl url = endpoint("/socket.io/");
@@ -1426,12 +1749,12 @@ void Backend::handleFeedPacket(const QByteArray &packet) {
     } else if (!m_feedOpened) {
         return;
     } else if (packet.startsWith('2')) {
-        if (live())
+        if (m_live)
             m_feedDeadline.start(m_heartbeatTimeout);
         m_socket.send("3" + packet.mid(1));
     } else if (packet.startsWith('1') || packet.startsWith("41") || packet.startsWith("44")) {
         retryFeed();
-    } else if (packet.startsWith("40") && !live()) {
+    } else if (packet.startsWith("40") && !m_live) {
         m_retryDelay = initialRetryDelay;
         m_feedDeadline.start(m_heartbeatTimeout);
         setLive(true);
@@ -1440,7 +1763,7 @@ void Backend::handleFeedPacket(const QByteArray &packet) {
             loadChats();
         loadOpenedMessages(false);
         loadRecentMessages();
-    } else if (live() && packet.startsWith("42")) {
+    } else if (m_live && packet.startsWith("42")) {
         const auto event = QJsonDocument::fromJson(packet.mid(2)).array();
         if (event.size() < 2 || (event.first() != "new-message" && event.first() != "updated-message"))
             return;

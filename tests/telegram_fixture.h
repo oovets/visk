@@ -1,0 +1,75 @@
+#pragma once
+
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+
+#include <iostream>
+#include <string>
+
+namespace TelegramFixture {
+
+constexpr auto chatId = "tg:123:u456";
+constexpr auto previewId = "tg:123:u456:7";
+constexpr auto originalId = "tg:123:u456:6";
+constexpr auto sentId = "tg:123:u456:8";
+constexpr auto incomingId = "tg:123:u456:9";
+constexpr auto attachmentId = "tgfile:123:u456:7";
+
+inline QByteArray photo() {
+    return QByteArray::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMILd/9"
+                                  "HwAFMwKHGoerqgAAAABJRU5ErkJggg==");
+}
+
+inline QJsonObject message(const QString &id, const QString &text, qint64 time, bool fromMe = false) {
+    return {{"guid", id}, {"chatGuid", chatId}, {"text", text}, {"dateCreated", time},
+            {"isFromMe", fromMe}, {"handle", QJsonObject{{"address", "u456"}, {"firstName", "Astrid"}}}};
+}
+
+inline void write(const QJsonObject &object) {
+    std::cout << QJsonDocument(object).toJson(QJsonDocument::Compact).toStdString() << std::endl;
+}
+
+inline int serve() {
+    const auto original = message(originalId, "Original Telegram message", 1764500000000LL);
+    auto latest = message(previewId, "Telegram history", 1764500001000LL);
+    latest.insert("reactionCounts", QJsonObject{{"👍", 2}});
+    latest.insert("threadOriginatorGuid", originalId);
+    latest.insert("replyQuote", "Selected quote");
+    latest.insert("attachments", QJsonArray{QJsonObject{{"guid", attachmentId}, {"mimeType", "image/png"}}});
+    QJsonArray history{latest, original};
+    write({{"event", "ready"}, {"available", true}});
+
+    for (std::string line; std::getline(std::cin, line);) {
+        const auto request = QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
+        const auto id = request.value("id");
+        const auto method = request.value("method").toString();
+        const auto chat = request.value("chatGuid").toString();
+        if (method == "chats") {
+            write({{"id", id}, {"data", QJsonArray{QJsonObject{{"guid", chatId}, {"chatIdentifier", "u456"},
+                                                                  {"displayName", "Astrid"}, {"style", 45},
+                                                                  {"unreadCount", 0}, {"lastMessage", latest}}}}});
+        } else if (method == "messages" && chat == chatId) {
+            write({{"id", id}, {"data", history}});
+        } else if (method == "send" && chat == chatId) {
+            const auto time = QDateTime::currentMSecsSinceEpoch();
+            const auto sent = message(sentId, request.value("text").toString(), time, true);
+            latest = message(incomingId, "Telegram live update", time + 1);
+            history = QJsonArray{latest, sent, history.first(), original};
+            write({{"id", id}, {"data", QJsonValue::Null}});
+            write({{"event", "new-message"}, {"data", sent}});
+            write({{"event", "new-message"}, {"data", latest}});
+        } else if (method == "markRead" && chat == chatId) {
+            write({{"id", id}, {"data", QJsonValue::Null}});
+        } else if (method == "attachment" && request.value("attachmentGuid").toString() == attachmentId) {
+            write({{"id", id}, {"data", QJsonObject{{"base64", QString::fromLatin1(photo().toBase64())}}}});
+        } else {
+            write({{"id", id}, {"error", "not_found"}});
+        }
+    }
+
+    return 0;
+}
+
+} // namespace TelegramFixture

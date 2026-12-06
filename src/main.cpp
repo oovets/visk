@@ -148,6 +148,7 @@ int main(int argc, char *argv[]) {
             QMetaObject::invokeMethod(window, "openNotificationChat", Q_ARG(QVariant, QVariant(id)));
         });
         connection.load();
+        backend.restoreTelegram();
     } else {
         // Offscreen previews may use a loopback fixture but never the user's
         // saved account or the BlueBubbles environment from their session.

@@ -9,11 +9,11 @@
 #include <QUrl>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 class Backend;
 class QImage;
-class QNetworkReply;
 class QQuickImageProvider;
 
 class AttachmentImages : public QObject {
@@ -63,7 +63,7 @@ private:
     QSet<QString> m_failures;
     quint64 m_generation = 0;
     int m_active = 0;
-    QPointer<QNetworkReply> m_fullReply;
+    std::function<void()> m_cancelFullRequest;
     QString m_fullId;
     QUrl m_fullSource;
     std::atomic<quint64> m_fullRevision{0};

@@ -1,3 +1,4 @@
+#include <QApplication>
 #include <QBuffer>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -22,11 +23,14 @@
 #include <QUrlQuery>
 #include <QtTest>
 
+#include <utility>
+
 #include "attachmentimages.h"
 #include "backend.h"
 #include "bluebubbles_fixture.h"
 #include "connectionsettings.h"
 #include "messagelinks.h"
+#include "telegram_fixture.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -335,6 +339,69 @@ private slots:
         QTRY_COMPARE(backend.messages().last().toMap().value("text").toString(), QString("Still here"));
         QCOMPARE(backend.messages().size(), 2);
         QTRY_COMPARE(server.pongs, 2);
+    }
+
+    void backendMergesTelegramAndBlueBubbles() {
+        BlueBubblesFixture server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend(nullptr, QCoreApplication::applicationFilePath());
+        QVERIFY(!backend.configured());
+        backend.connectTelegram();
+        QTRY_VERIFY(backend.telegramConnected());
+        QTRY_COMPARE(backend.chats().size(), 1);
+        QVERIFY(backend.configured());
+        QVERIFY(!backend.blueBubblesConfigured());
+        const QString telegram = TelegramFixture::chatId;
+        const QString imessage = BlueBubblesFixture::chatId;
+        QCOMPARE(chatRow(backend, telegram).value("title").toString(), QString("Astrid"));
+        QVERIFY(chatRow(backend, telegram).value("service").toString().isEmpty());
+
+        backend.openChat(telegram);
+        QTRY_COMPARE(backend.messages().size(), 2);
+        const auto history = messageRow(backend, TelegramFixture::previewId);
+        QCOMPARE(history.value("text").toString(), QString("Telegram history"));
+        QCOMPARE(history.value("reply").toMap().value("text").toString(), QString("Selected quote"));
+        const auto reactions = history.value("reactions").toList();
+        QCOMPARE(reactions.size(), 1);
+        QCOMPARE(reactions.first().toMap().value("emoji").toString(), QString("👍"));
+        QCOMPARE(reactions.first().toMap().value("count").toInt(), 2);
+        QByteArray photo;
+        QVERIFY(backend.fetchImage(TelegramFixture::attachmentId, [&](QByteArray bytes) { photo = std::move(bytes); }));
+        QTRY_COMPARE(photo, TelegramFixture::photo());
+
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(backend.chats().size(), 2);
+        QVERIFY(backend.telegramConnected());
+        QCOMPARE(backend.chatId(), telegram);
+        QCOMPARE(backend.chats().first().toMap().value("id").toString(), telegram);
+        QVERIFY(backend.openSplit(imessage));
+        QTRY_COMPARE(messageRow(backend, "initial").value("text").toString(), QString("Hello"));
+        QCOMPARE(backend.paneIds(), (QStringList{telegram, imessage}));
+
+        backend.openChat(telegram);
+        QSignalSpy notifications(&backend, &Backend::incomingNotification);
+        QVERIFY(backend.send("Outgoing Telegram"));
+        QTRY_COMPARE(messageRow(backend, TelegramFixture::sentId).value("text").toString(), QString("Outgoing Telegram"));
+        QTRY_COMPARE(messageRow(backend, TelegramFixture::incomingId).value("text").toString(), QString("Telegram live update"));
+        QTRY_VERIFY(!backend.sending());
+        QCOMPARE(backend.messages().size(), 4);
+        QCOMPARE(server.sends, 0);
+        QTRY_COMPARE(notifications.size(), 1);
+        QCOMPARE(notifications.first().first().toString(), telegram);
+
+        backend.openChat(imessage);
+        QVERIFY(backend.send("Outgoing iMessage"));
+        QTRY_COMPARE(server.sends, 1);
+        QCOMPARE(server.sent.value("message").toString(), QString("Outgoing iMessage"));
+        QTRY_VERIFY(!backend.sending());
+
+        backend.disconnectTelegram();
+        QTRY_VERIFY(!backend.telegramConnected());
+        QTRY_COMPARE(backend.chats().size(), 1);
+        QCOMPARE(backend.paneIds(), QStringList{imessage});
+        QCOMPARE(backend.chatId(), imessage);
+        QVERIFY(backend.configured());
     }
 
     void backendLoadsOnlyImageAttachmentsInTheConversation() {
@@ -1224,7 +1291,7 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend;
+        Backend backend(nullptr, QCoreApplication::applicationFilePath());
         AttachmentImages attachmentImages(backend);
         ConnectionSettings connection;
         BlueBubblesFixture server;
@@ -1271,6 +1338,35 @@ private slots:
         auto *password = item(window->contentItem(), "passwordField");
         QVERIFY(address && address->isVisible());
         QVERIFY(password && password->isVisible());
+        const auto click = [window](QQuickItem *target) {
+            const auto center = QPointF(target->width() / 2, target->height() / 2);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, target->mapToScene(center).toPoint());
+        };
+        auto *telegramSetup = item(window->contentItem(), "telegramSetupButton", true);
+        QVERIFY(telegramSetup);
+        click(telegramSetup);
+        auto *connectionDialog = window->findChild<QObject *>("connectionDialog");
+        QVERIFY(connectionDialog);
+        QTRY_VERIFY(connectionDialog->property("opened").toBool());
+        auto *telegramToggle = item(window->contentItem(), "telegramToggleButton", true);
+        QVERIFY(telegramToggle);
+        click(telegramToggle);
+        QTRY_VERIFY(backend.telegramConnected());
+        QVERIFY(!backend.blueBubblesConfigured());
+        QVERIFY(QMetaObject::invokeMethod(connectionDialog, "close"));
+        QTRY_VERIFY(!connectionDialog->property("visible").toBool());
+        auto *telegramList = item(window->contentItem(), "chatList", true);
+        QVERIFY(telegramList);
+        QTRY_COMPARE(telegramList->property("count").toInt(), 1);
+        QTRY_VERIFY(telegramList->property("currentItem").value<QQuickItem *>());
+        auto *telegramRow = telegramList->property("currentItem").value<QQuickItem *>();
+        QVERIFY(telegramRow->property("service").toString().isEmpty());
+        click(telegramRow);
+        QTRY_COMPARE(backend.chatId(), QString(TelegramFixture::chatId));
+        QTRY_VERIFY(item(window->contentItem(), "composer", true));
+        backend.disconnectTelegram();
+        QTRY_VERIFY(address->isVisible() && !backend.configured());
+
         QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
         QTRY_VERIFY(backend.chats().size() == 2 && backend.live() && !backend.loading());
         const auto openNotificationChat = [window](const QString &id) {
@@ -1540,5 +1636,14 @@ private:
     QTemporaryDir m_settingsDirectory;
 };
 
-QTEST_MAIN(ViskTests)
+int main(int argc, char **argv) {
+    if (argc == 2 && QByteArrayView(argv[1]) == "serve")
+        return TelegramFixture::serve();
+
+    QApplication app(argc, argv);
+    app.setAttribute(Qt::AA_Use96Dpi, true);
+    ViskTests tests;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "visk_tests.moc"

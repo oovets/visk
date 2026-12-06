@@ -34,7 +34,7 @@ ApplicationWindow {
     readonly property bool splitOpen: panes.length > 1
     readonly property bool inChat: backend.chatId !== "" && !setupVisible && !choosingSplit
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
-    readonly property bool popupOpen: help.visible || discardDialog.visible || aliasDialog.visible
+    readonly property bool popupOpen: help.visible || discardDialog.visible || aliasDialog.visible || connectionDialog.visible
     readonly property bool imageViewerOpen: fullImageWindow.visible
     property bool editingConnection: false
     property bool quitting: false
@@ -116,6 +116,7 @@ ApplicationWindow {
         help.close()
         discardDialog.close()
         aliasDialog.close()
+        connectionDialog.close()
         win.showVisk()
         win.focusPage()
     }
@@ -203,6 +204,7 @@ ApplicationWindow {
         }
         help.close()
         aliasDialog.close()
+        connectionDialog.close()
         win.closeImageViewer(false)
         win.showVisk()
         discardDialog.open()
@@ -222,6 +224,7 @@ ApplicationWindow {
             help.close()
             discardDialog.close()
             aliasDialog.close()
+            connectionDialog.close()
         }
     }
     onInChatChanged: {
@@ -268,12 +271,12 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "F1"
-        enabled: !aliasDialog.visible
+        enabled: !aliasDialog.visible && !connectionDialog.visible
         onActivated: help.opened ? help.close() : help.open()
     }
     Shortcut {
         sequence: "Ctrl+?"
-        enabled: !aliasDialog.visible
+        enabled: !aliasDialog.visible && !connectionDialog.visible
         onActivated: help.opened ? help.close() : help.open()
     }
     Shortcut {
@@ -305,7 +308,9 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (aliasDialog.visible)
+            if (connectionDialog.visible)
+                connectionDialog.close()
+            else if (aliasDialog.visible)
                 aliasDialog.close()
             else if (discardDialog.visible)
                 discardDialog.close()
@@ -882,7 +887,7 @@ ApplicationWindow {
                 text: "⋯"
                 description: qsTr("Connection settings")
                 iconSize: win.textSize + 7
-                onClicked: win.showSetup()
+                onClicked: connectionDialog.openProvider(false)
             }
 
             Action {
@@ -961,6 +966,14 @@ ApplicationWindow {
                         text: connection.busy ? qsTr("Connecting…") : qsTr("Connect")
                         enabled: serverUrl.text.trim() !== "" && password.text !== "" && !connection.busy
                         onClicked: win.acceptSetup()
+                    }
+
+                    Action {
+                        objectName: "telegramSetupButton"
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        text: qsTr("Telegram")
+                        onClicked: connectionDialog.openProvider(true)
                     }
 
                     Item { Layout.fillHeight: true }
@@ -1319,6 +1332,126 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: connectionDialog
+        objectName: "connectionDialog"
+        property bool showingTelegram: false
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - 28, 327)
+        modal: true
+        focus: true
+        padding: 16
+        Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
+
+        function openProvider(telegram) {
+            showingTelegram = telegram
+            open()
+        }
+
+        function focusAction() {
+            if (showingTelegram) {
+                if (telegramToggle.enabled)
+                    telegramToggle.forceActiveFocus()
+                else
+                    closeConnection.forceActiveFocus()
+            } else {
+                blueBubblesSettings.forceActiveFocus()
+            }
+        }
+
+        onOpened: focusAction()
+        onClosed: Qt.callLater(win.focusPage)
+        background: Rectangle {
+            color: theme.background
+            border.color: win.divider
+            radius: theme.radius
+        }
+
+        contentItem: ColumnLayout {
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            spacing: 8
+
+            Ink {
+                Layout.fillWidth: true
+                Layout.bottomMargin: 5
+                text: connectionDialog.showingTelegram ? qsTr("Telegram") : qsTr("Connection settings")
+                font.pixelSize: win.textSize + 3
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+
+            Action {
+                id: blueBubblesSettings
+                objectName: "blueBubblesSettingsButton"
+                visible: !connectionDialog.showingTelegram
+                Layout.fillWidth: true
+                text: qsTr("BlueBubbles")
+                onClicked: {
+                    connectionDialog.close()
+                    win.showSetup()
+                }
+            }
+
+            Action {
+                objectName: "telegramSettingsButton"
+                visible: !connectionDialog.showingTelegram
+                Layout.fillWidth: true
+                text: qsTr("Telegram")
+                onClicked: {
+                    connectionDialog.showingTelegram = true
+                    connectionDialog.focusAction()
+                }
+            }
+
+            Ink {
+                objectName: "telegramConnectionStatus"
+                visible: connectionDialog.showingTelegram && text !== ""
+                Layout.fillWidth: true
+                color: win.quiet
+                text: backend.telegramError || (backend.telegramConnected ? qsTr("Telegram is connected.") : "")
+                wrapMode: Text.Wrap
+            }
+
+            Ink {
+                objectName: "telegramConnectionHelp"
+                visible: connectionDialog.showingTelegram && !backend.telegramConnected && !backend.telegramConnecting
+                Layout.fillWidth: true
+                color: win.quiet
+                text: qsTr("Run visk-telegram login in a terminal, then select Connect here.")
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 6
+
+                Item { Layout.fillWidth: true }
+                Action {
+                    id: closeConnection
+                    text: qsTr("Close")
+                    onClicked: connectionDialog.close()
+                }
+                Action {
+                    id: telegramToggle
+                    objectName: "telegramToggleButton"
+                    visible: connectionDialog.showingTelegram
+                    enabled: !backend.telegramConnecting && !backend.sending
+                    filled: !backend.telegramConnected
+                    text: backend.telegramConnected ? qsTr("Disconnect")
+                          : backend.telegramConnecting ? qsTr("Connecting…") : qsTr("Connect")
+                    onClicked: {
+                        if (backend.telegramConnected)
+                            backend.disconnectTelegram()
+                        else
+                            backend.connectTelegram()
+                    }
                 }
             }
         }
