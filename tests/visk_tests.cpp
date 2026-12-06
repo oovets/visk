@@ -381,8 +381,12 @@ private slots:
 
         backend.openChat(telegram);
         QSignalSpy notifications(&backend, &Backend::incomingNotification);
-        QVERIFY(backend.send("Outgoing Telegram"));
+        QVERIFY(backend.send("Outgoing Telegram", TelegramFixture::originalId));
+        QCOMPARE(backend.messages().last().toMap().value("reply").toMap().value("text").toString(),
+                 QString("Original Telegram message"));
         QTRY_COMPARE(messageRow(backend, TelegramFixture::sentId).value("text").toString(), QString("Outgoing Telegram"));
+        QTRY_COMPARE(messageRow(backend, TelegramFixture::sentId).value("reply").toMap().value("text").toString(),
+                     QString("Original Telegram message"));
         QTRY_COMPARE(messageRow(backend, TelegramFixture::incomingId).value("text").toString(), QString("Telegram live update"));
         QTRY_VERIFY(!backend.sending());
         QCOMPARE(backend.messages().size(), 4);
@@ -394,6 +398,8 @@ private slots:
         QVERIFY(backend.send("Outgoing iMessage"));
         QTRY_COMPARE(server.sends, 1);
         QCOMPARE(server.sent.value("message").toString(), QString("Outgoing iMessage"));
+        QCOMPARE(server.sent.value("method").toString(), QString("apple-script"));
+        QVERIFY(!server.sent.contains("selectedMessageGuid"));
         QTRY_VERIFY(!backend.sending());
 
         backend.disconnectTelegram();
@@ -740,6 +746,56 @@ private slots:
         QTRY_VERIFY(!backend.sending());
         QCOMPARE(backend.messages().size(), 3);
         QCOMPARE(backend.messages().last().toMap().value("id").toString(), QString("sent-2"));
+    }
+
+    void backendSendsBlueBubblesRepliesOnlyToCanonicalMessagesInTheActiveChat() {
+        BlueBubblesFixture server;
+        const QString chat = BlueBubblesFixture::chatId;
+        const QString otherChat = "iMessage;-;other@example.invalid";
+        const auto otherOriginal = BlueBubblesFixture::message("other-original", "Another conversation");
+        server.history[otherChat] = {otherOriginal};
+        server.chats.append(BlueBubblesFixture::conversation(otherChat, "Other", otherOriginal));
+        server.history[chat].append(BlueBubblesFixture::message("second-original", "Another message"));
+        server.deferSend = true;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && backend.chats().size() == 2);
+        backend.openChat(otherChat);
+        QTRY_VERIFY(!messageRow(backend, "other-original").isEmpty());
+        QVERIFY(backend.openSplit(chat));
+        QTRY_VERIFY(messageRow(backend, "initial").value("canReply").toBool());
+        QVERIFY(!backend.send("See you", "other-original"));
+        QVERIFY(!backend.send("See you", "missing-original"));
+        QCOMPARE(server.sends, 0);
+
+        QVERIFY(backend.send("See you", "initial"));
+        const auto pending = backend.messages().last().toMap();
+        const auto pendingId = pending.value("id").toString();
+        QCOMPARE(pending.value("reply").toMap().value("text").toString(), QString("Hello"));
+        QVERIFY(!pending.value("canReply").toBool());
+        QVERIFY(!backend.send("Reply to queued message", pendingId));
+        QTRY_COMPARE(server.sends, 1);
+        QCOMPARE(server.sent.value("chatGuid").toString(), chat);
+        QCOMPARE(server.sent.value("message").toString(), QString("See you"));
+        QCOMPARE(server.sent.value("selectedMessageGuid").toString(), QString("initial"));
+        QCOMPARE(server.sent.value("partIndex"), QJsonValue(0));
+        QCOMPARE(server.sent.value("method").toString(), QString("private-api"));
+
+        auto differentReply = replyMessage("different-reply", "See you", "second-original",
+                                           QDateTime::currentMSecsSinceEpoch());
+        differentReply.insert("isFromMe", true);
+        server.publish(differentReply);
+        QTRY_VERIFY(!messageRow(backend, "different-reply").isEmpty());
+        QVERIFY(!messageRow(backend, pendingId).isEmpty());
+
+        server.completeSend();
+        QTRY_VERIFY(!backend.sending());
+        QVERIFY(messageRow(backend, pendingId).isEmpty());
+        const auto sent = messageRow(backend, "sent-1");
+        QVERIFY(sent.value("canReply").toBool());
+        QCOMPARE(sent.value("reply").toMap().value("text").toString(), QString("Hello"));
     }
 
     void backendKeepsSplitChatsIndependent() {
@@ -1538,11 +1594,11 @@ private slots:
             const auto *timestamp = item(window->contentItem(), "messageTimestamp");
             return timestamp && timestamp->isVisible();
         };
-        QTRY_VERIFY(timestampVisible());
-        QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
         QTRY_VERIFY(!timestampVisible());
         QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
         QTRY_VERIFY(timestampVisible());
+        QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(!timestampVisible());
 
         server.failSend = true;
         server.deferSend = true;
@@ -1613,6 +1669,90 @@ private slots:
         QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
         QTRY_VERIFY(composer->hasActiveFocus());
         QCOMPARE(composer->property("text").toString(), QString("Draft"));
+
+        // Leave room for the reply preview while checking the arrow.
+        const auto initialSecondHeight = secondList->height();
+        window->resize(singleChatSize + QSize(0, 96));
+        QTRY_VERIFY(secondList->height() > initialSecondHeight);
+        const auto secondHeightWithoutPreview = secondList->height();
+        const auto openSplitReply = [&] {
+            QTRY_COMPARE(secondList->height(), secondHeightWithoutPreview);
+            QVERIFY(QMetaObject::invokeMethod(secondList, "positionViewAtEnd"));
+            QTRY_VERIFY(item(secondList, "messageReplyButton", true));
+            auto *arrow = item(secondList, "messageReplyButton", true);
+            const auto *bubble = item(arrow->parentItem(), "messageBubble", true);
+            QVERIFY(bubble);
+            QVERIFY(arrow->mapToScene({}).x() > bubble->mapToScene({bubble->width(), 0}).x());
+            const auto visibleArea = [secondList](const QQuickItem *target) {
+                return target->mapRectToItem(secondList, QRectF({}, target->size()))
+                    .intersected(QRectF({}, secondList->size()));
+            };
+            QTRY_VERIFY(visibleArea(arrow).height() >= 8 && visibleArea(arrow).width() >= 8);
+            const auto buttonCenter = secondList->mapToScene(visibleArea(arrow).center()).toPoint();
+            const auto bubbleCenter = secondList->mapToScene(visibleArea(bubble).center()).toPoint();
+            const auto composerCenter = composer->mapToScene({composer->width() / 2, composer->height() / 2}).toPoint();
+            QTest::mouseMove(window, composerCenter);
+            QTRY_COMPARE(arrow->opacity(), 0.0);
+            QTest::mouseMove(window, bubbleCenter);
+            QTRY_COMPARE(arrow->opacity(), 1.0);
+            QTest::mouseMove(window, composerCenter);
+            QTRY_COMPARE(arrow->opacity(), 0.0);
+            QTest::mouseMove(window, buttonCenter);
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, buttonCenter);
+            QTRY_COMPARE(backend.chatId(), notificationChat);
+            QTRY_VERIFY(composer->hasActiveFocus());
+            QTRY_VERIFY(item(window->contentItem(), "replyDraftPreview", true));
+        };
+        openSplitReply();
+        auto *cancelReply = item(window->contentItem(), "cancelReplyButton", true);
+        QVERIFY(cancelReply);
+        click(cancelReply);
+        QTRY_VERIFY(!item(window->contentItem(), "replyDraftPreview", true));
+        QCOMPARE(composer->property("text").toString(), QString());
+        openSplitReply();
+
+        const auto sendsBeforeReply = server.sends;
+        server.failSend = true;
+        server.deferSend = true;
+        for (const char key : QByteArray("Okay"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(server.sends, sendsBeforeReply + 1);
+        QCOMPARE(server.sent.value("chatGuid").toString(), notificationChat);
+        QCOMPARE(server.sent.value("selectedMessageGuid").toString(), QString("second-chat"));
+        QTRY_VERIFY(!item(window->contentItem(), "replyDraftPreview", true));
+        server.completeSend();
+        QTRY_COMPARE(composer->property("text").toString(), QString("Okay"));
+        QTRY_VERIFY(item(window->contentItem(), "replyDraftPreview", true));
+
+        server.failSend = false;
+        server.deferSend = false;
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(server.sends, sendsBeforeReply + 2);
+        QTRY_VERIFY(!backend.sending());
+        QCOMPARE(server.sent.value("selectedMessageGuid").toString(), QString("second-chat"));
+        QTRY_VERIFY(!item(window->contentItem(), "replyDraftPreview", true));
+
+        const auto *secondContent = secondList->property("contentItem").value<QQuickItem *>();
+        QVERIFY(secondContent);
+        const auto outgoingReply = [secondContent]() -> QQuickItem * {
+            for (auto *row : secondContent->childItems()) {
+                if (row->property("outgoing").toBool())
+                    return item(row, "messageReplyButton", true);
+            }
+            return nullptr;
+        };
+        QTRY_VERIFY(outgoingReply());
+        const auto *outgoingArrow = outgoingReply();
+        const auto *outgoingBubble = item(outgoingArrow->parentItem(), "messageBubble", true);
+        QVERIFY(outgoingBubble);
+        QVERIFY(outgoingArrow->mapToScene({outgoingArrow->width(), 0}).x() < outgoingBubble->mapToScene({}).x());
+
+        click(firstHeader);
+        QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QCOMPARE(composer->property("text").toString(), QString("Draft"));
+        window->resize(singleChatSize);
         QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
         QTRY_COMPARE(backend.panes().size(), 1);
         QTRY_VERIFY(!item(window->contentItem(), "secondMessageList", true));

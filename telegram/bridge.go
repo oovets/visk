@@ -237,6 +237,13 @@ func (b *bridge) handle(req request) response {
 			res.Error = "invalid_request"
 			return res
 		}
+		if req.ReplyToGUID != "" {
+			account, peer, _, ok := telegram.ParseMessageGUID(req.ReplyToGUID)
+			if !ok || telegram.ChatGUID(account, peer) != req.ChatGUID {
+				res.Error = "invalid_request"
+				return res
+			}
+		}
 		err = connection.Send(req.ChatGUID, req.Text, req.ReplyToGUID, req.EchoGUID)
 	case "markRead":
 		err = connection.MarkRead(req.ChatGUID)

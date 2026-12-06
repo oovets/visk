@@ -75,6 +75,9 @@ view and desktop notifications as iMessage.
   contact alias. Visk saves aliases locally. Remove an alias from the same
   dialog to use the original name again.
 - See a short quote and who sent it above a reply.
+- Hover over a message and click **↩** to reply. The original appears above the
+  writing field until you send the reply or close the quote. Sending iMessage
+  replies requires the [BlueBubbles Private API](https://docs.bluebubbles.app/client).
 - See reactions such as ❤️, 👍 and 😂 under the message they belong to.
 - Click a link to open it in your browser. Click a photo to open it fullscreen,
   choose **100%** for original size, and press **Esc** to return to the chat.
@@ -112,7 +115,7 @@ o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
 | Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
 | Ctrl+Shift+R | Reload the current view |
-| Ctrl+T | Show or hide message timestamps |
+| Ctrl+T | Show or hide message timestamps, which start hidden |
 | Esc | Go back, close the photo viewer, or hide Visk |
 | Ctrl+W | Hide Visk or close the photo viewer |
 | Ctrl+Q | Quit Visk |

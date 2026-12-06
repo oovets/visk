@@ -91,6 +91,15 @@ bool isReaction(const QJsonObject &message) {
     return !message.value("associatedMessageGuid").toString().isEmpty();
 }
 
+QString replyParent(const QJsonObject &message) {
+    return message.value("threadOriginatorGuid").toString();
+}
+
+void fillReplyParent(QJsonObject &message, const QString &parent) {
+    if (!parent.isEmpty() && replyParent(message).isEmpty())
+        message.insert("threadOriginatorGuid", parent);
+}
+
 bool validResourceId(const QString &id) {
     static const QRegularExpression guidPattern(R"(\A[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}\z)");
     return guidPattern.match(id).hasMatch();
@@ -1020,14 +1029,20 @@ void Backend::finishHistory(const QString &chatId, quint64 generation, quint64 r
                 continue;
             const auto existing = pane->messages.constFind(id);
             const bool newMessage = existing == pane->messages.cend();
-            if (newMessage)
+            // Telegram's short self-echo has no reply header. History can
+            // confirm the queued reply even after that echo introduced its ID.
+            if (newMessage || (!replyParent(message).isEmpty() && replyParent(existing->data).isEmpty()))
                 confirmOutgoing(chatId, message);
             observed.append({message, newMessage && createdAt(message) > unreadSince});
             quint64 activity = 0;
+            const auto parent = replyParent(message);
             if (!newMessage && existing->activity > revision) {
                 applyFields(message, existing->data);
                 activity = existing->activity;
             }
+            fillReplyParent(message, parent);
+            if (!newMessage)
+                fillReplyParent(message, replyParent(existing->data));
             pane->messages[id] = {message, activity};
             if (latest.isEmpty() || createdAt(message) > createdAt(latest))
                 latest = message;
@@ -1154,16 +1169,32 @@ void Backend::loadRecentMessages() {
     });
 }
 
-bool Backend::send(const QString &text) {
+bool Backend::send(const QString &text, const QString &replyTo) {
     if (m_chatId.isEmpty() || text.trimmed().isEmpty())
         return false;
-    if (isTelegram(m_chatId) ? !m_telegramConnected : !blueBubblesConfigured()) {
+    const bool telegram = isTelegram(m_chatId);
+    if (telegram ? !m_telegramConnected : !blueBubblesConfigured()) {
         setError(Error::Send);
         return false;
     }
+    QVariantMap quote;
+    QString threadOriginator;
+    if (!replyTo.isEmpty()) {
+        const auto pane = m_panes.constFind(m_chatId);
+        if (!validResourceId(replyTo) || pane == m_panes.cend() || !pane->messages.contains(replyTo)) {
+            setError(Error::Send);
+            return false;
+        }
+        const auto &original = pane->messages.constFind(replyTo)->data;
+        quote = messageQuote(original);
+        quote.insert("id", replyTo);
+        const auto root = replyParent(original);
+        // An iMessage reply to another reply can echo the root of the thread.
+        threadOriginator = !telegram && validResourceId(root) ? root : replyTo;
+    }
     const bool start = !sending();
     m_outgoing.enqueue({m_chatId, QUuid::createUuid().toString(QUuid::WithoutBraces), text,
-                        QDateTime::currentMSecsSinceEpoch()});
+                        QDateTime::currentMSecsSinceEpoch(), std::move(quote), std::move(threadOriginator)});
     m_sendErrors.remove(m_chatId);
     setError(Error::None);
     rebuildMessages();
@@ -1180,8 +1211,12 @@ void Backend::sendNext() {
     auto &next = m_outgoing.head();
     next.startedAt = QDateTime::currentMSecsSinceEpoch();
     const auto tempId = next.tempId;
+    const auto replyTo = next.replyTo();
     if (isTelegram(next.chatId)) {
-        m_telegram.request("send", {{"chatGuid", next.chatId}, {"text", next.text}, {"echoGuid", tempId}},
+        QJsonObject payload{{"chatGuid", next.chatId}, {"text", next.text}, {"echoGuid", tempId}};
+        if (!replyTo.isEmpty())
+            payload.insert("replyToGuid", replyTo);
+        m_telegram.request("send", std::move(payload),
                            [this, tempId](QJsonValue data, QString failure) {
             finishSend(tempId, data.toObject(), failure.isEmpty() ? Error::None : Error::Send,
                        failure == "unavailable" || failure == "timeout");
@@ -1189,13 +1224,17 @@ void Backend::sendNext() {
         return;
     }
 
-    const auto payload = json({
+    QJsonObject payload{
         {"chatGuid", next.chatId},
         {"message", next.text},
-        {"method", "apple-script"},
+        {"method", replyTo.isEmpty() ? "apple-script" : "private-api"},
         {"tempGuid", tempId},
-    });
-    request(endpoint("/api/v1/message/text"), "POST", payload, "application/json", requestTimeout,
+    };
+    if (!replyTo.isEmpty()) {
+        payload.insert("selectedMessageGuid", replyTo);
+        payload.insert("partIndex", 0);
+    }
+    request(endpoint("/api/v1/message/text"), "POST", json(payload), "application/json", requestTimeout,
             [this, tempId](QNetworkReply *reply) {
         const auto result = QJsonDocument::fromJson(reply->readAll()).object();
         auto message = result.value("data").toObject();
@@ -1214,6 +1253,8 @@ void Backend::finishSend(const QString &tempId, QJsonObject message, Error failu
     const bool ok = failure == Error::None;
     if (ok && !message.value("guid").toString().isEmpty()) {
         message.insert("isFromMe", true);
+        message.insert("tempGuid", sent.tempId);
+        fillReplyParent(message, sent.threadOriginator);
         receiveMessage(message, sent.chatId, m_activity);
     } else if (ok && !sent.confirmed) {
         // A send may be acknowledged before its canonical message arrives.
@@ -1227,7 +1268,7 @@ void Backend::finishSend(const QString &tempId, QJsonObject message, Error failu
         m_sendErrors.insert(sent.chatId, failure);
         if (m_chatId == sent.chatId)
             setError(failure);
-        emit sendFailed(sent.chatId, sent.text);
+        emit sendFailed(sent.chatId, sent.text, sent.reply);
     }
     rebuildMessages();
     if (sending())
@@ -1246,21 +1287,25 @@ bool Backend::Outgoing::matches(const QString &chat, const QJsonObject &message)
     // Older servers omit tempGuid in live events. Only consider an echo very
     // close to the active send, never a message still waiting in the queue.
     const int echoWindow = isTelegram(chatId) ? 45000 : requestTimeout;
+    const auto parent = replyParent(message);
     return date >= startedAt - 10000 && date <= startedAt + echoWindow
-        && message.value("text").toString() == text;
+        && message.value("text").toString() == text && (parent == threadOriginator || parent == replyTo());
 }
 
-void Backend::confirmOutgoing(const QString &chat, const QJsonObject &message) {
+void Backend::confirmOutgoing(const QString &chat, QJsonObject &message) {
     for (auto it = m_acceptedOutgoing.begin(); it != m_acceptedOutgoing.end(); ++it) {
         if (it->matches(chat, message)) {
+            fillReplyParent(message, it->threadOriginator);
             m_acceptedOutgoing.erase(it);
             return;
         }
     }
     if (!m_outgoing.isEmpty()) {
         auto &current = m_outgoing.head();
-        if (current.matches(chat, message))
+        if (current.matches(chat, message)) {
+            fillReplyParent(message, current.threadOriginator);
             current.confirmed = true;
+        }
     }
 }
 
@@ -1391,13 +1436,7 @@ QString Backend::messageText(const QJsonObject &message) const {
     return {};
 }
 
-QVariantMap Backend::replyQuote(const QString &chatId, Pane &pane, const QString &id) {
-    if (const auto original = pane.messages.constFind(id); original != pane.messages.cend())
-        pane.replyParents.insert(id, original->data);
-    else if (!pane.loading && !pane.replyParents.contains(id))
-        loadReplyParent(chatId, pane, id);
-
-    const auto original = pane.replyParents.value(id);
+QVariantMap Backend::messageQuote(const QJsonObject &original) const {
     const auto text = messageText(original).simplified();
     if (text.isEmpty())
         return {{"text", tr("Original message unavailable")}, {"sender", QString{}}};
@@ -1405,6 +1444,15 @@ QVariantMap Backend::replyQuote(const QString &chatId, Pane &pane, const QString
     const auto sender = original.value("isFromMe").toBool() ? tr("You")
         : handleName(original.value("handle").toObject());
     return {{"text", text}, {"sender", sender.simplified()}};
+}
+
+QVariantMap Backend::replyQuote(const QString &chatId, Pane &pane, const QString &id) {
+    if (const auto original = pane.messages.constFind(id); original != pane.messages.cend())
+        pane.replyParents.insert(id, original->data);
+    else if (!pane.loading && !pane.replyParents.contains(id))
+        loadReplyParent(chatId, pane, id);
+
+    return messageQuote(pane.replyParents.value(id));
 }
 
 void Backend::rebuildChats() {
@@ -1505,7 +1553,7 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
     const bool group = isGroupChat(m_chatData.value(chatId).details);
     QVariantList messages;
     QSet<QString> replyTargets;
-    const auto appendMessage = [&](const QJsonObject &message) {
+    const auto appendMessage = [&](const QJsonObject &message, const Outgoing *outgoing = nullptr) {
         const auto attachments = message.value("attachments").toArray();
         const auto images = imageAttachments(message);
         const bool hasOnlyImages = !images.isEmpty()
@@ -1517,9 +1565,9 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
         if (text.isEmpty() && images.isEmpty())
             return;
         const auto id = message.value("guid").toString();
-        const auto target = message.value("threadOriginatorGuid").toString();
-        QVariantMap quote;
-        if (!target.isEmpty() && target != id && validResourceId(target)) {
+        const auto target = replyParent(message);
+        QVariantMap quote = outgoing ? outgoing->reply : QVariantMap{};
+        if (!outgoing && target != id && validResourceId(target)) {
             replyTargets.insert(target);
             quote = replyQuote(chatId, pane, target);
             const auto excerpt = message.value("replyQuote").toString().simplified();
@@ -1542,6 +1590,7 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
             {"images", images},
             {"reactions", reactions},
             {"reply", quote},
+            {"canReply", !outgoing && validResourceId(id)},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
@@ -1558,7 +1607,7 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
     const auto appendLocalEcho = [&](const Outgoing &message) {
         if (message.chatId == chatId && !message.confirmed)
             appendMessage({{"guid", message.tempId}, {"text", message.text},
-                           {"isFromMe", true}, {"dateCreated", message.createdAt}});
+                           {"isFromMe", true}, {"dateCreated", message.createdAt}}, &message);
     };
     for (const auto &message : m_acceptedOutgoing)
         appendLocalEcho(message);
@@ -1617,25 +1666,29 @@ void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, 
 
     const auto existing = m_chatData.constFind(chatId);
     const auto opened = m_panes.constFind(chatId);
-    const bool known = (existing != m_chatData.cend() && existing->latest.value("guid").toString() == id)
-        || (opened != m_panes.cend() && opened->messages.contains(id));
-    if (!known)
-        confirmOutgoing(chatId, message);
-    const bool unreadChanged = observeIncoming(chatId, message, mayMarkUnread && !known);
+    const bool latest = existing != m_chatData.cend() && existing->latest.value("guid").toString() == id;
+    const auto knownMessage = opened != m_panes.cend() ? opened->messages.value(id).data : QJsonObject{};
+    const bool known = latest || !knownMessage.isEmpty();
+    const auto knownParent = !knownMessage.isEmpty() ? replyParent(knownMessage)
+        : latest ? replyParent(existing->latest) : QString{};
+    auto fields = message;
+    if (!known || (knownParent.isEmpty() && !replyParent(fields).isEmpty()))
+        confirmOutgoing(chatId, fields);
+    const bool unreadChanged = observeIncoming(chatId, fields, mayMarkUnread && !known);
 
     // A REST reply that started before a live edit must keep the newer fields.
-    auto fields = message;
     fields.remove("chats");
     fields.remove("chatGuid");
     if (auto pane = m_panes.find(chatId); pane != m_panes.end()) {
         auto &stored = pane->messages[id];
-        if (stored.activity <= revision) {
-            auto merged = stored.data;
+        auto merged = stored.data;
+        if (stored.activity <= revision)
             applyFields(merged, fields);
-            if (merged != stored.data) {
-                stored = {merged, ++m_activity};
-                rebuildMessages(chatId);
-            }
+        fillReplyParent(merged, knownParent);
+        fillReplyParent(merged, replyParent(fields));
+        if (merged != stored.data) {
+            stored = {merged, ++m_activity};
+            rebuildMessages(chatId);
         }
     }
     auto chat = m_chatData.find(chatId);
@@ -1654,6 +1707,8 @@ void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, 
     if ((!sameMessage && newerMessage) || (sameMessage && chat->activity <= revision)) {
         auto merged = sameMessage ? chat->latest : QJsonObject{};
         applyFields(merged, fields);
+        if (sameMessage)
+            fillReplyParent(merged, knownParent);
         if (merged != chat->latest) {
             chat->latest = merged;
             chat->activity = ++m_activity;

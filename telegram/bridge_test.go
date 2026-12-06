@@ -13,6 +13,7 @@ type fakeProvider struct {
 	rows      []models.Message
 	lastChat  string
 	lastText  string
+	lastReply string
 	lastLimit int
 	downloads int
 }
@@ -22,14 +23,44 @@ func (f *fakeProvider) Messages(chat string, limit int) ([]models.Message, error
 	return f.rows, nil
 }
 
-func (f *fakeProvider) Send(chat, text, _, _ string) error {
-	f.lastChat, f.lastText = chat, text
+func (f *fakeProvider) Send(chat, text, replyTo, _ string) error {
+	f.lastChat, f.lastText, f.lastReply = chat, text, replyTo
 	return nil
 }
 
 func (f *fakeProvider) DownloadAttachment(models.Attachment) ([]byte, string, error) {
 	f.downloads++
 	return []byte{1, 2, 3}, "image/jpeg", nil
+}
+
+func TestSendReplyRequiresAMessageInTheSameChat(t *testing.T) {
+	const chat = "tg:123:u456"
+	for _, tt := range []struct {
+		name, target, wantError string
+	}{
+		{name: "ordinary send"},
+		{name: "reply", target: chat + ":7"},
+		{name: "malformed message ID", target: chat + ":bad", wantError: "invalid_request"},
+		{name: "different chat", target: "tg:123:u789:7", wantError: "invalid_request"},
+		{name: "different account", target: "tg:456:u456:7", wantError: "invalid_request"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeProvider{}
+			connection := backend{Provider: fake}
+			b := bridge{backends: backends{map[string]backend{"123": connection}, []backend{connection}}}
+			res := b.handle(request{ID: 1, Method: "send", ChatGUID: chat, Text: "answer", ReplyToGUID: tt.target})
+			if res.Error != tt.wantError {
+				t.Fatalf("error = %q, want %q", res.Error, tt.wantError)
+			}
+			if tt.wantError != "" {
+				if fake.lastText != "" {
+					t.Fatal("an invalid reply reached the provider")
+				}
+			} else if fake.lastChat != chat || fake.lastText != "answer" || fake.lastReply != tt.target {
+				t.Fatalf("send lost its inputs: %q, %q, %q", fake.lastChat, fake.lastText, fake.lastReply)
+			}
+		})
+	}
 }
 
 func TestHistoryRoutesToTheRightChatAndKeepsReactions(t *testing.T) {

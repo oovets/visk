@@ -54,11 +54,15 @@ inline int serve() {
             write({{"id", id}, {"data", history}});
         } else if (method == "send" && chat == chatId) {
             const auto time = QDateTime::currentMSecsSinceEpoch();
-            const auto sent = message(sentId, request.value("text").toString(), time, true);
+            const auto echo = message(sentId, request.value("text").toString(), time, true);
+            auto sent = echo;
+            if (const auto parent = request.value("replyToGuid").toString(); !parent.isEmpty())
+                sent.insert("threadOriginatorGuid", parent);
             latest = message(incomingId, "Telegram live update", time + 1);
             history = QJsonArray{latest, sent, history.first(), original};
             write({{"id", id}, {"data", QJsonValue::Null}});
-            write({{"event", "new-message"}, {"data", sent}});
+            // The provider's short send update lacks a reply header. History carries it.
+            write({{"event", "new-message"}, {"data", echo}});
             write({{"event", "new-message"}, {"data", latest}});
         } else if (method == "markRead" && chat == chatId) {
             write({{"id", id}, {"data", QJsonValue::Null}});

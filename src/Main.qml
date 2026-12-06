@@ -38,10 +38,13 @@ ApplicationWindow {
     readonly property bool imageViewerOpen: fullImageWindow.visible
     property bool editingConnection: false
     property bool quitting: false
-    property bool showTimestamps: true
+    property bool showTimestamps: false
     property bool showReactions: true
     property bool choosingSplit: false
     property var drafts: Object.create(null)
+    property var replyDrafts: Object.create(null)
+    property var failedDrafts: Object.create(null)
+    readonly property var activeReply: replyDrafts[backend.chatId] || ({})
     property string lastDraftChat: ""
     property string displayedChat: ""
 
@@ -135,10 +138,59 @@ ApplicationWindow {
         win.focusPage()
     }
 
+    function setReplyDraft(chatId, reply) {
+        const next = Object.assign(Object.create(null), win.replyDrafts)
+        if (reply && reply.id)
+            next[chatId] = reply
+        else
+            delete next[chatId]
+        win.replyDrafts = next
+    }
+
+    function startReply(chatId, chatTitle, message) {
+        if (!message.canReply || !message.id)
+            return
+        const reply = {
+            id: message.id,
+            sender: message.mine ? qsTr("You") : message.sender || chatTitle,
+            text: (message.text || "").replace(/\s+/g, " ").trim()
+                || (message.images && message.images.length ? qsTr("Image") : qsTr("Attachment"))
+        }
+        if (backend.chatId !== chatId)
+            win.showChat(chatId)
+        if (backend.chatId === chatId) {
+            win.setReplyDraft(chatId, reply)
+            win.focusPage()
+        }
+    }
+
+    function cancelReply() {
+        win.setReplyDraft(backend.chatId, null)
+        win.restoreFailedDraft()
+        win.focusPage()
+    }
+
+    function restoreFailedDraft() {
+        const chatId = backend.chatId
+        const pending = win.failedDrafts[chatId]
+        if (!pending || composer.text.trim() || win.activeReply.id)
+            return
+        const failed = pending.shift()
+        if (!pending.length)
+            delete win.failedDrafts[chatId]
+        win.setReplyDraft(chatId, failed.reply)
+        composer.text = failed.text
+        composer.cursorPosition = composer.length
+    }
+
     function sendDraft() {
+        const chatId = backend.chatId
         const text = composer.text
-        if (win.inChat && text.trim() && backend.send(text))
+        if (win.inChat && text.trim() && backend.send(text, win.activeReply.id || "")) {
+            win.setReplyDraft(chatId, null)
             composer.clear()
+            win.restoreFailedDraft()
+        }
     }
 
     function acceptSetup() {
@@ -146,8 +198,11 @@ ApplicationWindow {
             connection.save(serverUrl.text.trim(), password.text)
     }
 
-    function hasDrafts() {
-        return Object.keys(win.drafts).some(id => win.drafts[id].trim() !== "")
+    function draftChat() {
+        const hasDraft = id => (win.drafts[id] || "").trim() || win.failedDrafts[id]
+        if (hasDraft(win.lastDraftChat))
+            return win.lastDraftChat
+        return Object.keys(win.drafts).find(hasDraft) || Object.keys(win.failedDrafts)[0]
     }
 
     function showVisk() {
@@ -198,7 +253,7 @@ ApplicationWindow {
     function requestQuit() {
         if (backend.sending || win.quitting)
             return
-        if (!win.hasDrafts()) {
+        if (!win.draftChat()) {
             win.quitApp()
             return
         }
@@ -242,12 +297,24 @@ ApplicationWindow {
             aliasDialog.close()
             win.displayedChat = backend.chatId
             composer.text = win.drafts[backend.chatId] || ""
+            win.restoreFailedDraft()
             if (!backend.chatId)
                 win.choosingSplit = false
         }
 
-        function onSendFailed(chatId, text) {
+        function onSendFailed(chatId, text, reply) {
             const draft = win.drafts[chatId] || ""
+            const currentReply = win.replyDrafts[chatId] || ({})
+            const failedReply = reply || ({})
+            // Preserve a separate draft if the new text answers a different message.
+            if ((draft.trim() || currentReply.id)
+                && (currentReply.id || "") !== (failedReply.id || "")) {
+                if (!win.failedDrafts[chatId])
+                    win.failedDrafts[chatId] = []
+                win.failedDrafts[chatId].push({text: text, reply: failedReply})
+                return
+            }
+            win.setReplyDraft(chatId, failedReply)
             const restored = draft ? text + "\n" + draft : text
             if (chatId === backend.chatId) {
                 const cursor = composer.cursorPosition
@@ -318,6 +385,8 @@ ApplicationWindow {
                 help.close()
             else if (win.choosingSplit)
                 win.cancelSplitChoice()
+            else if (win.inChat && win.activeReply.id)
+                win.cancelReply()
             else if (win.inChat || (win.editingConnection && backend.configured))
                 win.showList()
             else
@@ -592,8 +661,13 @@ ApplicationWindow {
                 readonly property var reactions: modelData.reactions || []
                 readonly property string styledBody: modelData.styledText || ""
                 readonly property var reply: modelData.reply || ({})
+                readonly property bool canReply: modelData.canReply === true
+                readonly property int replyGutter: replyButton.width + 6
+                readonly property real bubbleWidthLimit: Math.min(width * 0.86, width - replyGutter)
                 width: messageList.width
                 height: messageBody.height
+
+                HoverHandler { id: rowHover }
 
                 Column {
                     id: messageBody
@@ -616,7 +690,7 @@ ApplicationWindow {
                         objectName: "messageReply"
                         visible: quoteText.text !== ""
                         width: quoteText.text === "" ? 0
-                             : Math.min(messageRow.width * 0.86,
+                             : Math.min(messageRow.bubbleWidthLimit,
                                         Math.max(messageBubble.width, quoteSender.implicitWidth + 8,
                                                  quoteText.implicitWidth + 8))
                         implicitHeight: quoteContent.implicitHeight
@@ -663,7 +737,7 @@ ApplicationWindow {
                     Rectangle {
                         id: messageBubble
                         objectName: "messageBubble"
-                        width: Math.min(messageRow.width * 0.86,
+                        width: Math.min(messageRow.bubbleWidthLimit,
                                         Math.max(messageRow.images.length ? 248 : 54, bubbleText.implicitWidth + 20))
                         x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
                         implicitHeight: bubbleContent.implicitHeight + 15
@@ -719,7 +793,7 @@ ApplicationWindow {
                     Flow {
                         objectName: "messageReactions"
                         visible: win.showReactions && messageRow.reactions.length > 0
-                        width: messageRow.width * 0.86
+                        width: messageRow.bubbleWidthLimit
                         x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
                         layoutDirection: messageRow.outgoing ? Qt.RightToLeft : Qt.LeftToRight
                         spacing: 4
@@ -770,6 +844,24 @@ ApplicationWindow {
                         font.pixelSize: Math.max(10, win.textSize - 2)
                         horizontalAlignment: messageRow.outgoing ? Text.AlignRight : Text.AlignLeft
                     }
+                }
+
+                Action {
+                    id: replyButton
+                    objectName: "messageReplyButton"
+                    visible: messageRow.canReply
+                    width: 27
+                    height: 26
+                    x: messageBody.x + messageBubble.x
+                        + (messageRow.outgoing !== win.rightToLeft ? -width - 3 : messageBubble.width + 3)
+                    y: messageBody.y + messageBubble.y
+                    opacity: rowHover.hovered || hovered || activeFocus ? 1 : 0
+                    text: win.rightToLeft ? "↪" : "↩"
+                    description: qsTr("Reply")
+                    focusPolicy: Qt.StrongFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: win.startReply(pane.chatId, pane.paneData.title || "", messageRow.modelData)
                 }
             }
 
@@ -1150,8 +1242,61 @@ ApplicationWindow {
                     }
 
                     RowLayout {
+                        objectName: "replyDraftPreview"
+                        visible: Boolean(win.activeReply.id)
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 11
+                        Layout.rightMargin: 11
+                        Layout.topMargin: 7
+                        spacing: 7
+
+                        Rectangle {
+                            Layout.fillHeight: true
+                            Layout.topMargin: 3
+                            Layout.bottomMargin: 3
+                            Layout.preferredWidth: 2
+                            radius: 1
+                            color: win.divider
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+
+                            Ink {
+                                Layout.fillWidth: true
+                                text: win.activeReply.sender
+                                      ? qsTr("Replying to %1").arg(win.activeReply.sender) : qsTr("Reply")
+                                color: win.quiet
+                                font.pixelSize: Math.max(10, win.textSize - 2)
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Ink {
+                                objectName: "replyDraftText"
+                                Layout.fillWidth: true
+                                text: win.activeReply.text || ""
+                                color: win.quiet
+                                font.pixelSize: Math.max(10, win.textSize - 2)
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Action {
+                            objectName: "cancelReplyButton"
+                            Layout.preferredWidth: 27
+                            Layout.preferredHeight: 26
+                            text: "×"
+                            description: qsTr("Cancel reply")
+                            onClicked: win.cancelReply()
+                        }
+                    }
+
+                    RowLayout {
                         Layout.fillWidth: true
                         Layout.margins: 11
+                        Layout.topMargin: win.activeReply.id ? 4 : 11
                         spacing: 7
 
                         ScrollView {
@@ -1188,6 +1333,8 @@ ApplicationWindow {
                                         win.drafts[backend.chatId] = text
                                         if (text.trim())
                                             win.lastDraftChat = backend.chatId
+                                        else if (win.failedDrafts[backend.chatId])
+                                            Qt.callLater(win.restoreFailedDraft)
                                     }
                                 }
                                 Keys.onReturnPressed: function(event) {
@@ -1636,9 +1783,7 @@ ApplicationWindow {
             if (win.quitting || !win.visible)
                 return
             if (!win.inChat) {
-                const last = win.drafts[win.lastDraftChat]
-                const chat = last && last.trim() ? win.lastDraftChat
-                             : Object.keys(win.drafts).find(id => win.drafts[id].trim())
+                const chat = win.draftChat()
                 if (chat) {
                     win.editingConnection = false
                     win.showChat(chat)

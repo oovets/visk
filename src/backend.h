@@ -72,7 +72,7 @@ public:
     Q_INVOKABLE void setConversationsVisible(bool visible);
     Q_INVOKABLE void closeChat();
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE bool send(const QString &text);
+    Q_INVOKABLE bool send(const QString &text, const QString &replyTo = {});
     Q_INVOKABLE bool openLink(const QString &url) const;
     Q_INVOKABLE void retranslate();
 
@@ -87,7 +87,7 @@ signals:
     void configuredChanged();
     void telegramChanged();
     void liveChanged();
-    void sendFailed(const QString &chatId, const QString &text);
+    void sendFailed(const QString &chatId, const QString &text, const QVariantMap &reply);
     void incomingNotification(const QString &chatId, const QString &title, const QString &body);
 
 private:
@@ -121,9 +121,12 @@ private:
         QString tempId;
         QString text;
         qint64 createdAt;
+        QVariantMap reply;
+        QString threadOriginator;
         qint64 startedAt = 0;
         bool confirmed = false;
 
+        QString replyTo() const { return reply.value("id").toString(); }
         bool matches(const QString &chat, const QJsonObject &message) const;
     };
 
@@ -150,7 +153,7 @@ private:
     void refreshOpenView();
     void sendNext();
     void finishSend(const QString &tempId, QJsonObject message, Error failure, bool uncertain = false);
-    void confirmOutgoing(const QString &chat, const QJsonObject &message);
+    void confirmOutgoing(const QString &chat, QJsonObject &message);
     void rebuildChats();
     void rebuildMessages(const QString &chatId = {});
     bool renderPane(const QString &chatId, Pane &pane);
@@ -167,6 +170,7 @@ private:
     QString contactAliasKey(const Chat &chat) const;
     QString aliasForAddresses(const QStringList &addresses) const;
     QString messageText(const QJsonObject &message) const;
+    QVariantMap messageQuote(const QJsonObject &message) const;
     QVariantMap replyQuote(const QString &chatId, Pane &pane, const QString &id);
     void removeNetworkChats(bool telegram);
     void handleTelegramReady(bool available, const QString &error);
