@@ -92,6 +92,7 @@ private:
     QString resolveEventChat(const QString &id) const;
     QString chatName(const QJsonObject &chat) const;
     QString handleName(const QJsonObject &handle) const;
+    QString contactName(const QString &address) const;
     QString messageText(const QJsonObject &message) const;
 
     void startFeed();
@@ -124,7 +125,8 @@ private:
     Error m_error = Error::None;
     bool m_loadingChats = false;
     bool m_reloadChats = false;
-    bool m_contactsRequested = false;
+    bool m_loadingContacts = false;
+    bool m_contactsLoaded = false;
     bool m_loadingHistory = false;
     bool m_loadingRecent = false;
     bool m_reloadHistory = false;

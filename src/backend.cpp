@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSslError>
 #include <QUrlQuery>
 #include <QUuid>
@@ -17,6 +18,7 @@ namespace {
 constexpr int requestTimeout = 15000;
 constexpr int messageLimit = 64;
 constexpr int chatLimit = 50;
+constexpr int chatScanLimit = 1000;
 constexpr int initialRetryDelay = 2000;
 constexpr int recentSyncInterval = 10000;
 constexpr qint64 recentSyncOverlap = 60000;
@@ -67,6 +69,50 @@ void applyFields(QJsonObject &target, const QJsonObject &update) {
 
 bool isReaction(const QJsonObject &message) {
     return !message.value("associatedMessageGuid").toString().isEmpty();
+}
+
+bool isGroupChat(const QJsonObject &chat) {
+    return chat.value("style").toInt() == 43 || chat.value("guid").toString().section(';', 1, 1) == "+"
+        || chat.value("participants").toArray().size() > 1;
+}
+
+QString addressKey(const QString &address) {
+    auto key = address.trimmed().toCaseFolded();
+    static const QRegularExpression phone(R"(^\+?[0-9\s().\p{Pd}]+$)",
+                                          QRegularExpression::UseUnicodePropertiesOption);
+    if (!phone.match(key).hasMatch())
+        return key;
+
+    static const QRegularExpression trunk(R"(\(\s*0\s*\))");
+    static const QRegularExpression nonDigit(R"([^0-9])");
+    const bool leadingPlus = key.startsWith('+');
+    const bool leadingZeros = key.startsWith("00");
+    if (leadingPlus || leadingZeros)
+        key.remove(trunk);
+    key.remove(nonDigit);
+    const bool internationalPrefix = leadingZeros && key.size() >= 10;
+    if (internationalPrefix)
+        key.remove(0, 2);
+    return (leadingPlus || internationalPrefix) && !key.isEmpty() ? '+' + key : key;
+}
+
+bool matchesNationalNumber(QStringView first, QStringView second) {
+    const bool firstInternational = first.startsWith(u'+');
+    const bool secondInternational = second.startsWith(u'+');
+    if (firstInternational == secondInternational)
+        return false;
+    const auto full = (firstInternational ? first : second).sliced(1);
+    auto local = firstInternational ? second : first;
+    const auto isDigit = [](QChar digit) { return digit >= u'0' && digit <= u'9'; };
+    if (local.size() < 7 || !std::all_of(full.begin(), full.end(), isDigit))
+        return false;
+    if (full == local)
+        return true;
+    if (local.startsWith(u'0'))
+        local = local.sliced(1);
+    const auto countryDigits = full.size() - local.size();
+    // Match the whole national number, never just the end of two full numbers.
+    return local.size() >= 7 && countryDigits >= 1 && countryDigits <= 3 && full.endsWith(local);
 }
 
 bool isConcreteService(QStringView service) {
@@ -171,7 +217,8 @@ bool Backend::openConnection(const QString &url, const QString &password) {
     m_reloadChats = false;
     m_loadingRecent = false;
     m_lastRecentSync = 0;
-    m_contactsRequested = false;
+    m_loadingContacts = false;
+    m_contactsLoaded = false;
     m_retryDelay = initialRetryDelay;
     if (std::exchange(m_sending, false)) {
         emit sendingChanged();
@@ -222,6 +269,7 @@ void Backend::refresh() {
         return;
     setError(Error::None);
     loadChats();
+    loadContacts();
     loadMessages();
     loadRecentMessages();
     if (!live() && !m_feedDeadline.isActive())
@@ -291,7 +339,7 @@ void Backend::loadChats() {
     const QByteArray body = json({
         {"with", QJsonArray{"lastmessage", "participants"}},
         {"sort", "lastmessage"},
-        {"limit", chatLimit},
+        {"limit", chatScanLimit},
     });
     request(endpoint("/api/v1/chat/query"), "POST", body, "application/json", requestTimeout,
             [this, revision = m_activity](QNetworkReply *reply) {
@@ -331,7 +379,7 @@ void Backend::loadChats() {
                 setError(Error::None);
             rebuildChats();
             rebuildMessages();
-            if (!std::exchange(m_contactsRequested, true))
+            if (!m_contactsLoaded)
                 loadContacts();
             if (m_recentSync.isActive() && m_lastRecentSync == 0)
                 loadRecentMessages();
@@ -346,25 +394,38 @@ void Backend::loadChats() {
 }
 
 void Backend::loadContacts() {
+    if (m_loadingContacts)
+        return;
+    m_loadingContacts = true;
     request(endpoint("/api/v1/contact/query"), "POST", "{}", "application/json", requestTimeout,
             [this](QNetworkReply *reply) {
-        if (!succeeded(reply))
+        m_loadingContacts = false;
+        const auto root = QJsonDocument::fromJson(reply->readAll()).object();
+        const auto contacts = arrayResult(root, "contacts");
+        if (!succeeded(reply) || appError(root) || !contacts.isArray())
             return;
 
-        const auto contacts = arrayResult(QJsonDocument::fromJson(reply->readAll()).object(), "contacts").toArray();
-        for (const auto &value : contacts) {
+        QHash<QString, QString> names;
+        for (const auto &value : contacts.toArray()) {
             const auto contact = value.toObject();
-            const auto name = contact.value("displayName").toString();
+            const auto name = contact.value("displayName").toString().trimmed();
             if (name.isEmpty())
                 continue;
             for (const auto &list : {QStringLiteral("phoneNumbers"), QStringLiteral("emails")}) {
                 for (const auto &item : contact.value(list).toArray()) {
-                    const auto address = item.toObject().value("address").toString().toCaseFolded();
-                    if (!address.isEmpty())
-                        m_contacts.insert(address, name);
+                    const auto address = addressKey(item.toObject().value("address").toString());
+                    if (address.isEmpty())
+                        continue;
+                    auto existing = names.find(address);
+                    if (existing == names.end())
+                        names.insert(address, name);
+                    else if (*existing != name)
+                        existing->clear();
                 }
             }
         }
+        m_contactsLoaded = true;
+        m_contacts = std::move(names);
         rebuildChats();
         rebuildMessages();
     });
@@ -509,32 +570,89 @@ void Backend::send(const QString &text) {
     });
 }
 
+QString Backend::contactName(const QString &address) const {
+    const auto key = addressKey(address);
+    if (key.isEmpty())
+        return {};
+    if (const auto exact = m_contacts.constFind(key); exact != m_contacts.cend())
+        return exact.value();
+    if (!key.front().isDigit() && !key.startsWith('+'))
+        return {};
+
+    QString match;
+    for (auto it = m_contacts.cbegin(); it != m_contacts.cend(); ++it) {
+        if (!matchesNationalNumber(key, it.key()))
+            continue;
+        if (it->isEmpty() || (!match.isEmpty() && match != it.value()))
+            return {};
+        match = it.value();
+    }
+    return match;
+}
+
 QString Backend::handleName(const QJsonObject &handle) const {
-    const auto name = handle.value("firstName").toString();
-    if (!name.isEmpty())
-        return name;
     const auto address = handle.value("address").toString();
-    return m_contacts.value(address.toCaseFolded(), address);
+    const auto original = handle.value("uncanonicalizedId").toString();
+    for (const auto &candidate : {address, original})
+        if (const auto name = contactName(candidate); !name.isEmpty())
+            return name;
+    for (const auto &field : {"displayName", "firstName"})
+        if (const auto name = handle.value(field).toString().trimmed(); !name.isEmpty())
+            return name;
+    return address.isEmpty() ? original : address;
 }
 
 QString Backend::chatName(const QJsonObject &chat) const {
     const auto participants = chat.value("participants").toArray();
+    const auto displayName = chat.value("displayName").toString().trimmed();
+    const auto identifier = chat.value("chatIdentifier").toString();
+    if (!isGroupChat(chat)) {
+        const auto handle = participants.isEmpty() ? QJsonObject() : participants.first().toObject();
+        const auto handleAddress = handle.value("address").toString();
+        const auto originalAddress = handle.value("uncanonicalizedId").toString();
+        const auto guid = chat.value("guid").toString();
+        const auto directAddress = guid.section(';', 1, 1) == "-" ? guid.section(';', 2) : QString();
+        QStringList addresses{handleAddress, originalAddress, identifier, directAddress};
+        addresses.removeAll(QString());
+        const auto titleKey = addressKey(displayName);
+        if (!displayName.isEmpty() && !addresses.isEmpty()
+            && std::none_of(addresses.cbegin(), addresses.cend(), [&](const QString &address) {
+                const auto key = addressKey(address);
+                return key == titleKey || matchesNationalNumber(key, titleKey);
+            }))
+            return displayName;
+
+        addresses.append(displayName);
+        for (const auto &address : addresses)
+            if (const auto name = contactName(address); !name.isEmpty())
+                return name;
+        const auto name = handleName(handle);
+        if (!name.isEmpty() && name != handleAddress && name != originalAddress)
+            return name;
+        if (!displayName.isEmpty())
+            return displayName;
+        if (!name.isEmpty())
+            return name;
+        if (!identifier.isEmpty())
+            return identifier;
+        if (!directAddress.isEmpty())
+            return directAddress;
+        return tr("Unknown conversation");
+    }
+    if (!displayName.isEmpty())
+        return displayName;
     QStringList names;
     for (const auto &participant : participants) {
         const auto name = handleName(participant.toObject());
         if (!name.isEmpty() && !names.contains(name))
             names.append(name);
     }
-    if (participants.size() == 1 && !names.isEmpty() && names.first() != participants.first().toObject().value("address").toString())
-        return names.first();
-    if (const auto name = chat.value("displayName").toString(); !name.isEmpty())
-        return name;
     if (!names.isEmpty()) {
         while (names.size() > 3)
             names.removeLast();
         return names.join(", ");
     }
-    if (const auto identifier = chat.value("chatIdentifier").toString(); !identifier.isEmpty())
+    if (!identifier.isEmpty())
         return identifier;
     return tr("Unknown conversation");
 }
@@ -598,8 +716,7 @@ void Backend::rebuildMessages() {
     while (keys.size() > messageLimit)
         m_messageData.remove(keys.takeFirst());
 
-    const auto details = m_chatData.value(m_chatId).details;
-    const bool group = details.value("participants").toArray().size() > 1 || m_chatId.section(';', 1, 1) == "+";
+    const bool group = isGroupChat(m_chatData.value(m_chatId).details);
     QVariantList messages;
     for (const auto &id : keys) {
         const auto message = m_messageData.value(id).data;
@@ -737,7 +854,8 @@ void Backend::handleFeedPacket(const QByteArray &packet) {
         m_feedDeadline.start(m_heartbeatTimeout);
         setLive(true);
         // REST fills the gap from before the event connection was opened.
-        loadChats();
+        if (m_chatData.isEmpty() && !m_loadingChats)
+            loadChats();
         if (!m_loadingHistory)
             loadMessages(false);
         loadRecentMessages();

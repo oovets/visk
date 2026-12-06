@@ -69,6 +69,7 @@ public:
     bool canPublish() const { return !m_webSocket.isNull() && m_namespaceJoined; }
     void dropLiveSocket() { m_webSocket->abort(); }
     QJsonArray chats{conversation(chatId, "Test conversation", message("initial", "Hello", 1700000008000LL))};
+    QJsonArray contacts;
     QHash<QString, QJsonArray> history{{chatId, {message("initial", "Hello", 1700000008000LL)}}};
     QHash<QString, int> historyRequests;
     QJsonArray recentMessages;
@@ -213,8 +214,8 @@ private:
                 answer(socket, "{}", "500 Internal Server Error");
             else
                 answer(socket, QJsonDocument(QJsonObject{{"status", 200}, {"data", entry}}).toJson());
-        } else if (path == "/api/v1/contact/query") {
-            answer(socket, R"({"status":200,"data":[]})");
+        } else if (path == "/api/v1/contact/query" && method == "POST") {
+            answerJson(socket, QJsonObject{{"data", contacts}});
         } else if (path == "/api/v1/ping") {
             answer(socket, R"({"status":200,"data":"pong"})");
         } else {

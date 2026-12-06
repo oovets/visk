@@ -212,6 +212,65 @@ private slots:
         QTRY_COMPARE(server.pongs, 2);
     }
 
+    void backendResolvesContactNamesWithoutChatParticipants() {
+        BlueBubblesFixture server;
+        const QString phone = "+12025550110";
+        const QString email = "QUIET@EXAMPLE.INVALID";
+        const QString phoneChat = "SMS;-;" + phone;
+        const QString emailChat = "iMessage;-;" + email;
+        const QString guidOnlyChat = "any;-;guid-only@example.invalid";
+        const QString titledChat = "iMessage;-;titled@example.invalid";
+        const QString nationalChat = "SMS;-;2025550111";
+        const QString ambiguousChat = "SMS;-;2079460016";
+
+        auto phoneDetails = BlueBubblesFixture::conversation(phoneChat, phone);
+        phoneDetails.insert("chatIdentifier", phone);
+        auto emailDetails = BlueBubblesFixture::conversation(emailChat, email);
+        emailDetails.insert("chatIdentifier", email);
+        auto titledDetails = BlueBubblesFixture::conversation(titledChat, "Seat reservations");
+        titledDetails.insert("chatIdentifier", "titled@example.invalid");
+        server.chats = {phoneDetails, emailDetails, BlueBubblesFixture::conversation(guidOnlyChat, {}), titledDetails,
+                        BlueBubblesFixture::conversation(nationalChat, "2025550111"),
+                        BlueBubblesFixture::conversation(ambiguousChat, "2079460016")};
+
+        server.contacts = {
+            QJsonObject{{"displayName", "Phone contact"},
+                        {"phoneNumbers", QJsonArray{QJsonObject{{"address", "+1 (202) 555-0110"}}}}},
+            QJsonObject{{"displayName", "Email contact"},
+                        {"emails", QJsonArray{QJsonObject{{"address", "quiet@example.invalid"}}}}},
+            QJsonObject{{"displayName", "GUID contact"},
+                        {"emails", QJsonArray{QJsonObject{{"address", "guid-only@example.invalid"}}}}},
+            QJsonObject{{"displayName", "Contact label"},
+                        {"emails", QJsonArray{QJsonObject{{"address", "titled@example.invalid"}}}}},
+            QJsonObject{{"displayName", "National format"},
+                        {"phoneNumbers", QJsonArray{QJsonObject{{"address", "+1 (202) 555-0111"}}}}},
+            QJsonObject{{"displayName", "First country"},
+                        {"phoneNumbers", QJsonArray{QJsonObject{{"address", "+44 20 7946 0016"}}}}},
+            QJsonObject{{"displayName", "Second country"},
+                        {"phoneNumbers", QJsonArray{QJsonObject{{"address", "+1 207 946 0016"}}}}},
+        };
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(backend.chats().size(), 6);
+        backend.openChat(phoneChat);
+        const auto title = [&backend](const QString &id) { return chatRow(backend, id).value("title").toString(); };
+        QTRY_COMPARE(title(phoneChat), QString("Phone contact"));
+        QCOMPARE(title(emailChat), QString("Email contact"));
+        QCOMPARE(title(guidOnlyChat), QString("GUID contact"));
+        QCOMPARE(title(titledChat), QString("Seat reservations"));
+        QCOMPARE(title(nationalChat), QString("National format"));
+        QCOMPARE(title(ambiguousChat), QString("2079460016"));
+        QCOMPARE(backend.chatTitle(), QString("Phone contact"));
+
+        auto renamed = server.contacts.first().toObject();
+        renamed.insert("displayName", "Updated contact");
+        server.contacts.replace(0, renamed);
+        backend.refresh();
+        QTRY_COMPARE(backend.chatTitle(), QString("Updated contact"));
+    }
+
     void backendRoutesEveryChatInALiveEvent() {
         BlueBubblesFixture server;
         const QString otherChat = "iMessage;-;other@example.invalid";
