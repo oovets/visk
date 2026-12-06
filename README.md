@@ -6,7 +6,9 @@ chat window. Connect either service or both. On Hyprland, Visk opens in the
 lower-right corner of your active display. On Omarchy, it follows your theme,
 text size and language.
 
-![Visk showing a sample iMessage conversation](share/preview.png)
+| Chat list | Split view |
+| --- | --- |
+| [<img src="share/chat-list.png" alt="Visk showing the conversation list" width="386">](share/chat-list.png) | [<img src="share/split-view.png" alt="Visk showing two conversations in one window" width="386">](share/split-view.png) |
 
 ## Install from source on Arch Linux or Omarchy
 
