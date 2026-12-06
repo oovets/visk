@@ -5,11 +5,16 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QMutex>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
+#include <QQuickImageProvider>
 #include <QRegularExpression>
 #include <QSettings>
 #include <QSslError>
@@ -20,7 +25,57 @@
 #include <memory>
 #include <utility>
 
+// Contact photos, shared with the image provider the QML engine owns.
+struct AvatarCache {
+    QMutex mutex;
+    QHash<QString, QImage> images;
+};
+
 namespace {
+
+constexpr int avatarSize = 128;
+constexpr int avatarLimit = 512;
+constexpr int avatarBatch = 100;
+constexpr qint64 avatarBytesLimit = 512 * 1024;
+constexpr qint64 avatarResponseLimit = 8 * 1024 * 1024;
+
+class AvatarProvider : public QQuickImageProvider {
+public:
+    explicit AvatarProvider(std::shared_ptr<AvatarCache> cache)
+        : QQuickImageProvider(Image), m_cache(std::move(cache)) {}
+
+    QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override {
+        QImage image;
+        {
+            QMutexLocker lock(&m_cache->mutex);
+            image = m_cache->images.value(id.section('?', 0, 0));
+        }
+        if (!image.isNull() && requestedSize.isValid() && !requestedSize.isEmpty())
+            image = image.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (size)
+            *size = image.size();
+        return image;
+    }
+
+private:
+    const std::shared_ptr<AvatarCache> m_cache;
+};
+
+// A square crop of a contact photo, inside a circle with clear corners.
+QImage roundAvatar(const QImage &photo) {
+    const int side = std::min(photo.width(), photo.height());
+    const QImage square = photo.copy((photo.width() - side) / 2, (photo.height() - side) / 2, side, side)
+        .scaled(avatarSize, avatarSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    QImage round(avatarSize, avatarSize, QImage::Format_ARGB32_Premultiplied);
+    round.fill(Qt::transparent);
+    QPainter painter(&round);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPainterPath circle;
+    circle.addEllipse(0, 0, avatarSize, avatarSize);
+    painter.setClipPath(circle);
+    painter.drawImage(0, 0, square);
+    return round;
+}
 
 constexpr int requestTimeout = 15000;
 constexpr int messageLimit = 64;
@@ -278,6 +333,27 @@ QString contactDisplayName(const QJsonObject &contact) {
     return looksLikeAddress(addressKey(nickname)) ? QString{} : nickname;
 }
 
+// Every phone number and email a BlueBubbles contact lists, as address keys.
+QStringList contactAddressKeys(const QJsonObject &contact) {
+    QStringList keys;
+    for (const auto &list : {"phoneNumbers", "emails", "emailAddresses", "addresses", "phones"}) {
+        for (const auto &item : contact.value(list).toArray()) {
+            const auto entry = item.toObject();
+            QString address = item.toString();
+            for (const auto &field : {"address", "value", "email", "phone", "number"}) {
+                if (!address.isEmpty())
+                    break;
+                address = entry.value(field).toString().trimmed();
+            }
+            address = addressKey(address);
+            if (!address.isEmpty())
+                keys.append(address);
+        }
+    }
+    keys.removeDuplicates();
+    return keys;
+}
+
 QString aliasSettingsKey(QUrl server) {
     if (server.port() == (server.scheme() == "https" ? 443 : 80))
         server.setPort(-1);
@@ -306,7 +382,7 @@ bool chatAliases(QStringView first, QStringView second) {
 } // namespace
 
 Backend::Backend(QObject *parent, const QString &telegramProgram)
-    : QObject(parent), m_telegram(telegramProgram) {
+    : QObject(parent), m_telegram(telegramProgram), m_avatarCache(std::make_shared<AvatarCache>()) {
     {
         QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
         settings.setFallbacksEnabled(false);
@@ -570,6 +646,7 @@ bool Backend::openConnection(const QString &url, const QString &password) {
     m_contactAliases = settings.value(aliasSettingsKey(m_server)).toMap();
     m_unreadSince = QDateTime::currentMSecsSinceEpoch();
     m_contacts.clear();
+    resetAvatars();
     m_loadingChats = false;
     m_reloadChats = false;
     m_loadingRecent = false;
@@ -685,6 +762,8 @@ void Backend::refresh() {
         return;
     setError(Error::None);
     if (blueBubblesConfigured()) {
+        // Ask again for every photo, in case someone changed theirs.
+        m_avatarRequested.clear();
         loadChats();
         loadContacts();
     }
@@ -1084,24 +1163,12 @@ void Backend::loadContacts() {
             const auto name = contactDisplayName(contact);
             if (name.isEmpty())
                 continue;
-            for (const auto &list : {"phoneNumbers", "emails", "emailAddresses", "addresses", "phones"}) {
-                for (const auto &item : contact.value(list).toArray()) {
-                    const auto entry = item.toObject();
-                    QString address = item.toString();
-                    for (const auto &field : {"address", "value", "email", "phone", "number"}) {
-                        if (!address.isEmpty())
-                            break;
-                        address = entry.value(field).toString().trimmed();
-                    }
-                    address = addressKey(address);
-                    if (address.isEmpty())
-                        continue;
-                    auto existing = names.find(address);
-                    if (existing == names.end())
-                        names.insert(address, name);
-                    else if (*existing != name)
-                        existing->clear();
-                }
+            for (const auto &address : contactAddressKeys(contact)) {
+                auto existing = names.find(address);
+                if (existing == names.end())
+                    names.insert(address, name);
+                else if (*existing != name)
+                    existing->clear();
             }
         }
         m_contactsLoaded = true;
@@ -1109,6 +1176,119 @@ void Backend::loadContacts() {
         rebuildChats();
         rebuildMessages();
     });
+}
+
+QQuickImageProvider *Backend::createAvatarProvider() const {
+    return new AvatarProvider(m_avatarCache);
+}
+
+void Backend::resetAvatars() {
+    ++m_avatarGeneration;
+    m_avatars.clear();
+    m_avatarRequested.clear();
+    m_loadingAvatars = false;
+    QMutexLocker lock(&m_avatarCache->mutex);
+    m_avatarCache->images.clear();
+}
+
+// Photos of the people in the listed one-to-one chats, a batch at a time, each
+// address asked for once until a refresh. Only thumbnails are requested.
+void Backend::loadContactAvatars() {
+    if (!blueBubblesConfigured() || !m_contactsLoaded || m_loadingAvatars)
+        return;
+    QStringList wanted;
+    for (const auto &row : std::as_const(m_chats)) {
+        const auto id = row.toMap().value("id").toString();
+        const auto chat = m_chatData.constFind(id);
+        if (chat == m_chatData.cend() || isTelegram(id) || isGroupChat(chat->details))
+            continue;
+        for (const auto &address : directAddresses(chat->details)) {
+            const auto key = addressKey(address);
+            if (key.isEmpty() || !looksLikeAddress(key) || m_avatarRequested.contains(key))
+                continue;
+            m_avatarRequested.insert(key);
+            wanted.append(address);
+        }
+        if (wanted.size() >= avatarBatch)
+            break;
+    }
+    if (wanted.isEmpty())
+        return;
+
+    m_loadingAvatars = true;
+    const auto generation = m_avatarGeneration;
+    const QJsonObject body{
+        {"addresses", QJsonArray::fromStringList(wanted)},
+        {"extraProperties", QJsonArray{"contactThumbnailImage"}},
+    };
+    request(endpoint("/api/v1/contact/query"), "POST", json(body), "application/json", requestTimeout,
+            [this, generation](QNetworkReply *reply) {
+        if (generation != m_avatarGeneration)
+            return;
+        m_loadingAvatars = false;
+        const auto root = QJsonDocument::fromJson(reply->readAll()).object();
+        const auto contacts = arrayResult(root, "contacts");
+        bool added = false;
+        if (succeeded(reply) && !appError(root) && contacts.isArray()) {
+            QMutexLocker lock(&m_avatarCache->mutex);
+            for (const auto &value : contacts.toArray()) {
+                const auto contact = value.toObject();
+                const auto encoded = contact.value("avatar").toString().toLatin1();
+                if (encoded.isEmpty() || encoded.size() > avatarBytesLimit * 4 / 3 + 4)
+                    continue;
+                const auto decoded = QByteArray::fromBase64Encoding(encoded, QByteArray::AbortOnBase64DecodingErrors);
+                QImage photo;
+                if (!decoded || decoded.decoded.size() > avatarBytesLimit || !photo.loadFromData(decoded.decoded)
+                    || photo.isNull())
+                    continue;
+                const auto id = QString::fromLatin1(
+                    QCryptographicHash::hash(decoded.decoded, QCryptographicHash::Sha256).toHex().left(24));
+                if (!m_avatarCache->images.contains(id)) {
+                    if (m_avatarCache->images.size() >= avatarLimit)
+                        continue;
+                    m_avatarCache->images.insert(id, roundAvatar(photo));
+                }
+                for (const auto &key : contactAddressKeys(contact)) {
+                    if (m_avatars.value(key) != id) {
+                        m_avatars.insert(key, id);
+                        added = true;
+                    }
+                }
+            }
+        }
+        // Refreshes the rows, then asks for any addresses still left.
+        if (added)
+            rebuildChats();
+        else
+            loadContactAvatars();
+    }, avatarResponseLimit);
+}
+
+// A one-to-one iMessage chat's contact photo as an image URL, or empty.
+QString Backend::chatAvatar(const Chat &chat) const {
+    const auto id = chat.details.value("guid").toString();
+    if (m_avatars.isEmpty() || isTelegram(id) || isGroupChat(chat.details))
+        return {};
+    for (const auto &address : directAddresses(chat.details)) {
+        const auto key = addressKey(address);
+        if (key.isEmpty())
+            continue;
+        if (const auto exact = m_avatars.constFind(key); exact != m_avatars.cend())
+            return "image://avatars/" + exact.value();
+        if (!key.front().isDigit() && !key.startsWith('+'))
+            continue;
+        QString match;
+        bool ambiguous = false;
+        for (auto it = m_avatars.cbegin(); it != m_avatars.cend(); ++it) {
+            if (!matchesNationalNumber(key, it.key()))
+                continue;
+            ambiguous |= !match.isEmpty() && match != it.value();
+            match = it.value();
+        }
+        if (!match.isEmpty() && !ambiguous)
+            return "image://avatars/" + match;
+    }
+    return {};
 }
 
 void Backend::loadOpenedMessages(bool reportErrors) {
@@ -1663,6 +1843,7 @@ void Backend::rebuildChats() {
             {"group", group},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
             {"awaitingReply", !mine && preview.trimmed().endsWith('?')},
+            {"avatar", chatAvatar(entry)},
             {"unread", unread},
         });
     }
@@ -1670,6 +1851,7 @@ void Backend::rebuildChats() {
         m_chats = std::move(chats);
         emit chatsChanged();
     }
+    loadContactAvatars();
     bool titleChanged = false;
     bool activeTitleChanged = false;
     for (auto pane = m_panes.begin(); pane != m_panes.end(); ++pane) {

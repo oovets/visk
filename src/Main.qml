@@ -918,20 +918,37 @@ ApplicationWindow {
         property string title
         property string key
         property string network
+        // A contact photo, already round; the initials show until it loads.
+        property string source
         property int size: 34
         readonly property color hue: win.avatarColor(key)
+        readonly property bool hasPhoto: photo.status === Image.Ready
         implicitWidth: size
         implicitHeight: size
         radius: size / 2
-        color: win.blend(hue, theme.light ? 0.16 : 0.2)
+        color: hasPhoto ? "transparent" : win.blend(hue, theme.light ? 0.16 : 0.2)
         Accessible.ignored: true
 
         Ink {
+            visible: !avatar.hasPhoto
             anchors.centerIn: parent
             text: win.initials(avatar.title)
             color: avatar.hue
             font.pixelSize: Math.max(10, Math.round(avatar.size * 0.36))
             font.weight: Font.DemiBold
+        }
+
+        Image {
+            id: photo
+            objectName: "avatarPhoto"
+            anchors.fill: parent
+            source: avatar.source
+            sourceSize.width: Math.ceil(avatar.size * Screen.devicePixelRatio)
+            sourceSize.height: Math.ceil(avatar.size * Screen.devicePixelRatio)
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+            smooth: true
+            visible: avatar.hasPhoto
         }
 
         Rectangle {
@@ -1500,6 +1517,7 @@ ApplicationWindow {
                 objectName: "chatAvatar"
                 visible: backend.showAvatars && win.inChat && !win.splitOpen
                 title: backend.chatTitle
+                source: (backend.chats.find(row => row.id === backend.chatId) || {}).avatar || ""
                 key: backend.chatId
                 size: Math.max(28, win.textSize + 16)
             }
@@ -1844,6 +1862,7 @@ ApplicationWindow {
                                     title: chatRow.modelData.title
                                     key: chatRow.modelData.id
                                     network: chatRow.modelData.network || ""
+                                    source: chatRow.modelData.avatar || ""
                                     size: Math.max(34, win.textSize * 2 + 10)
                                 }
 
@@ -2189,6 +2208,7 @@ ApplicationWindow {
                                         title: card.modelData.title
                                         key: card.modelData.id
                                         network: card.modelData.network || ""
+                                        source: card.modelData.avatar || ""
                                         size: Math.max(28, win.textSize + 16)
                                     }
                                     Ink {
@@ -2936,6 +2956,7 @@ ApplicationWindow {
                         Avatar {
                             visible: backend.showAvatars && paletteRow.modelData.kind === "chat"
                             title: paletteRow.modelData.chat ? paletteRow.modelData.chat.title : ""
+                            source: paletteRow.modelData.chat ? paletteRow.modelData.chat.avatar || "" : ""
                             key: paletteRow.modelData.id || ""
                             size: Math.max(26, win.textSize + 14)
                         }

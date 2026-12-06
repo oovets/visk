@@ -14,8 +14,11 @@
 #include <QVariantList>
 
 #include <functional>
+#include <memory>
 
 class QNetworkReply;
+class QQuickImageProvider;
+struct AvatarCache;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -87,6 +90,8 @@ public:
     Q_INVOKABLE void markAllRead();
     // Messages Visk holds (open chats and each chat's latest) that contain term, newest first.
     Q_INVOKABLE QVariantList searchMessages(const QString &term, int limit = 12) const;
+    // Serves contact photos as image://avatars/<id>; the engine owns what it returns.
+    QQuickImageProvider *createAvatarProvider() const;
 
 signals:
     void chatsChanged();
@@ -155,6 +160,9 @@ private:
     void loadChats();
     void mergeChats(const QJsonArray &rows, bool telegram, quint64 revision);
     void loadContacts();
+    void loadContactAvatars();
+    void resetAvatars();
+    QString chatAvatar(const Chat &chat) const;
     void addPane(const QString &id, qsizetype slot);
     void activatePane(const QString &id);
     void loadOpenedMessages(bool reportErrors);
@@ -227,6 +235,11 @@ private:
     QList<Outgoing> m_acceptedOutgoing;
     QHash<QString, std::function<void(qint64, qint64)>> m_telegramSaveProgress;
     QHash<QString, QString> m_contacts;
+    const std::shared_ptr<AvatarCache> m_avatarCache;
+    QHash<QString, QString> m_avatars; // address key -> image id
+    QSet<QString> m_avatarRequested;   // address keys already asked for
+    quint64 m_avatarGeneration = 0;
+    bool m_loadingAvatars = false;
     QVariantMap m_contactAliases;
     QVariantMap m_telegramAliases;
     QHash<QString, Error> m_sendErrors;

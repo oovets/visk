@@ -402,6 +402,59 @@ private slots:
         QVERIFY(backend.searchMessages("nowhere").isEmpty());
     }
 
+    void backendShowsContactPhotosForOneToOneChats() {
+        BlueBubblesFixture server;
+        const QString phoneChat = "iMessage;-;+46701234567";
+        const QString group = "iMessage;+;chat-photos";
+        const QString broken = "iMessage;-;broken@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(phoneChat, "Phone"));
+        server.chats.append(BlueBubblesFixture::conversation(group, "Group"));
+        server.chats.append(BlueBubblesFixture::conversation(broken, "Broken"));
+        const auto photo = QString::fromLatin1(samplePng(90, 60).toBase64());
+        server.contacts = {
+            QJsonObject{{"displayName", "Test Person"}, {"avatar", photo},
+                        {"emails", QJsonArray{QJsonObject{{"address", "test@example.invalid"}}}}},
+            // Saved without the country code, as people often are.
+            QJsonObject{{"displayName", "Phone Person"}, {"avatar", photo},
+                        {"phoneNumbers", QJsonArray{QJsonObject{{"address", "070-123 45 67"}}}}},
+            QJsonObject{{"displayName", "Broken Person"}, {"avatar", "not base64!"},
+                        {"emails", QJsonArray{QJsonObject{{"address", "broken@example.invalid"}}}}},
+        };
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        const auto avatar = [&](const QString &id) { return chatRow(backend, id).value("avatar").toString(); };
+        QTRY_VERIFY(avatar(BlueBubblesFixture::chatId).startsWith("image://avatars/"));
+        QTRY_VERIFY(!avatar(phoneChat).isEmpty());
+        QCOMPARE(avatar(phoneChat), avatar(BlueBubblesFixture::chatId)); // the same picture, stored once
+        QVERIFY(avatar(group).isEmpty());
+        QVERIFY(avatar(broken).isEmpty());
+
+        // Names come without photos; photos are asked for by address, as thumbnails.
+        QVERIFY(server.contactQueries.size() >= 2);
+        QVERIFY(!server.contactQueries.first().contains("extraProperties"));
+        const auto photoQuery = server.contactQueries.at(1);
+        QCOMPARE(photoQuery.value("extraProperties").toArray(), QJsonArray{"contactThumbnailImage"});
+        const auto asked = photoQuery.value("addresses").toArray();
+        QVERIFY(asked.contains("test@example.invalid"));
+        QVERIFY(asked.contains("+46701234567"));
+        QVERIFY(!asked.contains(group));
+
+        std::unique_ptr<QQuickImageProvider> provider(backend.createAvatarProvider());
+        QSize size;
+        const QImage image = provider->requestImage(avatar(phoneChat).section('/', -1), &size, {});
+        QCOMPARE(size, QSize(128, 128));
+        QCOMPARE(qAlpha(image.pixel(0, 0)), 0);
+        QCOMPARE(QColor(image.pixel(64, 64)), QColor("#795dd7"));
+
+        const auto queries = server.contactQueries.size();
+        QTest::qWait(200);
+        QCOMPARE(server.contactQueries.size(), queries); // each address once until a refresh
+        backend.refresh();
+        QTRY_VERIFY(server.contactQueries.size() >= queries + 2);
+    }
+
     void backendRemembersWhetherToShowAvatars() {
         Backend first;
         QVERIFY(first.showAvatars());
@@ -1726,10 +1779,14 @@ private slots:
         server.fullAttachmentBodies.insert("at_inline", samplePng(1280, 800));
         QVERIFY(!server.attachmentBodies.value("at_inline").isEmpty());
         QVERIFY(!server.fullAttachmentBodies.value("at_inline").isEmpty());
+        server.contacts = {QJsonObject{{"displayName", "Test Person"},
+                                       {"avatar", QString::fromLatin1(samplePng(48, 48).toBase64())},
+                                       {"emails", QJsonArray{QJsonObject{{"address", "test@example.invalid"}}}}}};
         QVERIFY(server.listen(QHostAddress::LocalHost));
 
         QQmlApplicationEngine engine;
         engine.addImageProvider("attachments", attachmentImages.createProvider());
+        engine.addImageProvider("avatars", backend.createAvatarProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -2245,6 +2302,8 @@ private slots:
             return avatar && avatar->isVisible();
         };
         QTRY_VERIFY(avatarShown());
+        // The contact's photo replaces the initials once it loads.
+        QTRY_VERIFY(item(window->contentItem(), "avatarPhoto", true));
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(!avatarShown());
         QVERIFY(!backend.showAvatars());

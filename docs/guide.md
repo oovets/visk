@@ -80,7 +80,9 @@ It prompts you for any credentials it needs. Get your API ID and hash under
 - Press **Ctrl+F** to find conversations by name. Visk uses contact names from
   BlueBubbles when available, and a dot marks chats with unread messages.
   Each conversation shows when its last message arrived, who wrote it in a
-  group, and whether it came through iMessage or Telegram. Press
+  group, and whether it came through iMessage or Telegram. One-to-one iMessage
+  chats show the contact's photo from your Mac's Contacts when BlueBubbles has
+  one, and initials otherwise. Press
   **Ctrl+Shift+A** to hide or show the avatars; Visk keeps your choice.
 - Use the filters above the conversation list to show **All**, **Unread**, or only
   iMessage or Telegram chats. Questions from the last three days that you have
