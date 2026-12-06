@@ -54,7 +54,11 @@ inline int serve() {
         if (method == "chats") {
             write({{"id", id}, {"data", QJsonArray{QJsonObject{{"guid", chatId}, {"chatIdentifier", "u456"},
                                                                   {"displayName", "Astrid"}, {"style", 45},
-                                                                  {"unreadCount", 0}, {"lastMessage", latest}}}}});
+                                                                  {"unreadCount", 0}, {"lastMessage", latest},
+                                                                  {"photoId", "77"}}}}});
+        } else if (method == "chatPhoto" && chat == chatId) {
+            write({{"id", id}, {"data", QJsonObject{{"base64", QString::fromLatin1(photo().toBase64())},
+                                                    {"mimeType", "image/png"}, {"photoId", "77"}}}});
         } else if (method == "messages" && chat == chatId) {
             write({{"id", id}, {"data", history}});
         } else if (method == "send" && chat == chatId) {

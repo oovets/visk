@@ -53,6 +53,80 @@ func (f *fakeProvider) StreamAttachment(_ context.Context, att models.Attachment
 	return att.MimeType, nil
 }
 
+// photoProvider has a profile photo for one chat.
+type photoProvider struct {
+	fakeProvider
+	chat    string
+	picture []byte
+}
+
+func (p *photoProvider) Chats(int) ([]models.Chat, error) {
+	return []models.Chat{{GUID: p.chat, ChatIdentifier: "u456"}, {GUID: "tg:123:u789", ChatIdentifier: "u789"}}, nil
+}
+
+func (p *photoProvider) ChatPhotoID(chat string) string {
+	if chat == p.chat {
+		return "77"
+	}
+	return ""
+}
+
+func (p *photoProvider) ChatPhoto(_ context.Context, chat string, w io.Writer, limit int64) (string, error) {
+	if chat != p.chat {
+		return "", provider.ErrNoChatPhoto
+	}
+	if int64(len(p.picture)) > limit {
+		return "", provider.ErrAttachmentTooLarge
+	}
+	_, err := w.Write(p.picture)
+	return "image/jpeg", err
+}
+
+func TestChatPhotosCarryTheirIDAndPicture(t *testing.T) {
+	const chat = "tg:123:u456"
+	fake := &photoProvider{chat: chat, picture: []byte("jpeg")}
+	connection := backend{Provider: fake, AttachmentStore: fake}
+	b := newBridge(backends{map[string]backend{"123": connection}, []backend{connection}}, nil)
+
+	rows, problem := b.chats(10)
+	if problem != "" || len(rows) != 2 || rows[0].PhotoID != "77" || rows[1].PhotoID != "" {
+		t.Fatalf("chat rows: %#v %q", rows, problem)
+	}
+	encoded, _ := json.Marshal(rows[1])
+	if bytes.Contains(encoded, []byte("photoId")) {
+		t.Fatalf("a chat without a photo still names one: %s", encoded)
+	}
+
+	res := b.handle(request{ID: 1, Method: "chatPhoto", ChatGUID: chat})
+	encoded, _ = json.Marshal(res.Data)
+	var picture struct {
+		Base64   []byte `json:"base64"`
+		MimeType string `json:"mimeType"`
+		PhotoID  string `json:"photoId"`
+	}
+	if res.Error != "" || json.Unmarshal(encoded, &picture) != nil || string(picture.Base64) != "jpeg" ||
+		picture.MimeType != "image/jpeg" || picture.PhotoID != "77" {
+		t.Fatalf("photo: %#v", res)
+	}
+	if res := b.handle(request{ID: 2, Method: "chatPhoto", ChatGUID: "tg:123:u789"}); res.Error != "not_found" {
+		t.Fatalf("a chat without a photo: %#v", res)
+	}
+	if res := b.handle(request{ID: 3, Method: "chatPhoto", ChatGUID: "tg:999:u456"}); res.Error != "invalid_request" {
+		t.Fatalf("another account's chat: %#v", res)
+	}
+	fake.picture = make([]byte, maxChatPhoto+1)
+	if res := b.handle(request{ID: 4, Method: "chatPhoto", ChatGUID: chat}); res.Error != "too_large" {
+		t.Fatalf("an oversized photo: %#v", res)
+	}
+
+	plain := &fakeProvider{}
+	without := backend{Provider: plain, AttachmentStore: plain}
+	b = newBridge(backends{map[string]backend{"123": without}, []backend{without}}, nil)
+	if res := b.handle(request{ID: 5, Method: "chatPhoto", ChatGUID: chat}); res.Error != "unavailable" {
+		t.Fatalf("a backend without photos: %#v", res)
+	}
+}
+
 func TestSendReplyRequiresAMessageInTheSameChat(t *testing.T) {
 	const chat = "tg:123:u456"
 	for _, tt := range []struct {

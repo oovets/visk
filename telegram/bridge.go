@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,8 @@ const (
 	maxSave        = 1024 * 1024 * 1024
 	maxSaves       = 2
 	saveTimeout    = 30 * time.Minute
+	maxChatPhoto   = 256 * 1024
+	photoTimeout   = 30 * time.Second
 )
 
 type request struct {
@@ -77,6 +80,9 @@ type chatRow struct {
 	Style          int         `json:"style,omitempty"`
 	UnreadCount    int         `json:"unreadCount"`
 	LastMessage    *previewRow `json:"lastMessage,omitempty"`
+	// PhotoID names the chat's profile or group photo and changes with it;
+	// Visk asks for the picture with chatPhoto.
+	PhotoID string `json:"photoId,omitempty"`
 }
 
 type previewRow struct {
@@ -301,6 +307,9 @@ func (b *bridge) handle(req request) response {
 		err = connection.Send(req.ChatGUID, req.Text, req.ReplyToGUID, req.EchoGUID)
 	case "markRead":
 		err = connection.MarkRead(req.ChatGUID)
+	case "chatPhoto":
+		res.Data, res.Error = chatPhoto(connection, req.ChatGUID)
+		return res
 	default:
 		res.Error = "invalid_request"
 		return res
@@ -344,15 +353,19 @@ func (b *bridge) chats(maximum int) ([]chatRow, string) {
 
 	chats := make([]chatRow, 0, maximum)
 	success := false
-	for _, response := range results {
+	for index, response := range results {
 		if response.err != nil {
 			continue
 		}
 		success = true
+		photoer, _ := b.ordered[index].Provider.(provider.ChatPhotoer)
 		for _, item := range response.items {
 			row := chatRow{
 				GUID: item.GUID, DisplayName: item.DisplayName, ChatIdentifier: item.ChatIdentifier,
 				UnreadCount: item.UnreadCount,
+			}
+			if photoer != nil {
+				row.PhotoID = photoer.ChatPhotoID(item.GUID)
 			}
 			if strings.HasPrefix(item.ChatIdentifier, "g") || strings.HasPrefix(item.ChatIdentifier, "c") {
 				row.Style = 43
@@ -450,6 +463,32 @@ func (b *bridge) attachment(req request) (any, string) {
 	return struct {
 		Base64 []byte `json:"base64"`
 	}{bytes}, ""
+}
+
+// chatPhoto answers with the small version of a chat's photo, in memory: it
+// is a few kilobytes, and never more than maxChatPhoto.
+func chatPhoto(connection backend, chatGUID string) (any, string) {
+	photoer, ok := connection.Provider.(provider.ChatPhotoer)
+	if !ok {
+		return nil, "unavailable"
+	}
+	ctx, stop := context.WithTimeout(context.Background(), photoTimeout)
+	defer stop()
+	var picture bytes.Buffer
+	mime, err := photoer.ChatPhoto(ctx, chatGUID, &picture, maxChatPhoto)
+	switch {
+	case errors.Is(err, provider.ErrNoChatPhoto):
+		return nil, "not_found"
+	case errors.Is(err, provider.ErrAttachmentTooLarge):
+		return nil, "too_large"
+	case err != nil || picture.Len() == 0:
+		return nil, "request_failed"
+	}
+	return struct {
+		Base64   []byte `json:"base64"`
+		MimeType string `json:"mimeType"`
+		PhotoID  string `json:"photoId"`
+	}{picture.Bytes(), mime, photoer.ChatPhotoID(chatGUID)}, ""
 }
 
 func limitAttachment(value int) int {

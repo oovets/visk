@@ -458,6 +458,8 @@ void Backend::connectTelegram() {
     if (m_telegramConnecting || m_telegramConnected)
         return;
     ++m_telegramGeneration;
+    m_loadingTelegramPhoto = false;
+    m_telegramPhotoAsked.clear();
     m_telegramConnecting = true;
     m_telegramError.clear();
     emit telegramChanged();
@@ -467,6 +469,9 @@ void Backend::connectTelegram() {
 void Backend::disconnectTelegram() {
     const bool wasConfigured = configured();
     ++m_telegramGeneration;
+    m_loadingTelegramPhoto = false;
+    m_telegramPhotoAsked.clear();
+    m_telegramPhotos.clear();
     m_telegramAuthorized = false;
     m_telegramConnected = false;
     m_telegramConnecting = false;
@@ -1240,24 +1245,15 @@ void Backend::loadContactAvatars() {
         const auto contacts = arrayResult(root, "contacts");
         bool added = false;
         if (succeeded(reply) && !appError(root) && contacts.isArray()) {
-            QMutexLocker lock(&m_avatarCache->mutex);
             for (const auto &value : contacts.toArray()) {
                 const auto contact = value.toObject();
                 const auto encoded = contact.value("avatar").toString().toLatin1();
                 if (encoded.isEmpty() || encoded.size() > avatarBytesLimit * 4 / 3 + 4)
                     continue;
                 const auto decoded = QByteArray::fromBase64Encoding(encoded, QByteArray::AbortOnBase64DecodingErrors);
-                QImage photo;
-                if (!decoded || decoded.decoded.size() > avatarBytesLimit || !photo.loadFromData(decoded.decoded)
-                    || photo.isNull())
+                const auto id = decoded ? storeAvatar(decoded.decoded) : QString();
+                if (id.isEmpty())
                     continue;
-                const auto id = QString::fromLatin1(
-                    QCryptographicHash::hash(decoded.decoded, QCryptographicHash::Sha256).toHex().left(24));
-                if (!m_avatarCache->images.contains(id)) {
-                    if (m_avatarCache->images.size() >= avatarLimit)
-                        continue;
-                    m_avatarCache->images.insert(id, roundAvatar(photo));
-                }
                 for (const auto &key : contactAddressKeys(contact)) {
                     if (m_avatars.value(key) != id) {
                         m_avatars.insert(key, id);
@@ -1274,10 +1270,80 @@ void Backend::loadContactAvatars() {
     }, avatarResponseLimit);
 }
 
-// A one-to-one iMessage chat's contact photo as an image URL, or empty.
+// Checks, crops and keeps a photo; returns its image id, or empty when the
+// bytes are no picture, too large, or the cache is full.
+QString Backend::storeAvatar(const QByteArray &bytes) {
+    QImage photo;
+    if (bytes.isEmpty() || bytes.size() > avatarBytesLimit || !photo.loadFromData(bytes) || photo.isNull())
+        return {};
+    const auto id = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex().left(24));
+    QMutexLocker lock(&m_avatarCache->mutex);
+    if (!m_avatarCache->images.contains(id)) {
+        if (m_avatarCache->images.size() >= avatarLimit)
+            return {};
+        m_avatarCache->images.insert(id, roundAvatar(photo));
+    }
+    return id;
+}
+
+// Profile and group photos of the listed Telegram chats, one at a time, each
+// version once: a chat's photoId changes when its picture does.
+void Backend::loadTelegramPhotos() {
+    if (!m_telegramConnected || m_loadingTelegramPhoto)
+        return;
+    QString chatId;
+    QString key;
+    for (const auto &row : std::as_const(m_chats)) {
+        const auto id = row.toMap().value("id").toString();
+        const auto chat = m_chatData.constFind(id);
+        if (!isTelegram(id) || chat == m_chatData.cend())
+            continue;
+        const auto photo = chat->details.value("photoId").toString();
+        if (photo.isEmpty() || photo.size() > 64)
+            continue;
+        const auto candidate = id + '@' + photo;
+        if (m_telegramPhotos.contains(candidate) || m_telegramPhotoAsked.contains(candidate))
+            continue;
+        chatId = id;
+        key = candidate;
+        break;
+    }
+    if (chatId.isEmpty())
+        return;
+
+    m_telegramPhotoAsked.insert(key);
+    m_loadingTelegramPhoto = true;
+    const auto generation = m_telegramGeneration;
+    m_telegram.request("chatPhoto", {{"chatGuid", chatId}},
+                       [this, generation, key](QJsonValue data, QString failure) {
+        if (generation != m_telegramGeneration)
+            return;
+        m_loadingTelegramPhoto = false;
+        const auto encoded = data.toObject().value("base64").toString().toLatin1();
+        QString image;
+        if (failure.isEmpty() && encoded.size() <= avatarBytesLimit * 4 / 3 + 4) {
+            const auto decoded = QByteArray::fromBase64Encoding(encoded, QByteArray::AbortOnBase64DecodingErrors);
+            if (decoded)
+                image = storeAvatar(decoded.decoded);
+        }
+        if (!image.isEmpty()) {
+            m_telegramPhotos.insert(key, image);
+            rebuildChats();
+        } else {
+            loadTelegramPhotos();
+        }
+    });
+}
+
+// A chat's photo as an image URL, or empty: the contact's photo for a one-to-one
+// iMessage chat, the profile or group photo for Telegram.
 QString Backend::chatAvatar(const Chat &chat) const {
     const auto id = chat.details.value("guid").toString();
-    if (m_avatars.isEmpty() || isTelegram(id) || isGroupChat(chat.details))
+    if (isTelegram(id)) {
+        const auto image = m_telegramPhotos.value(id + '@' + chat.details.value("photoId").toString());
+        return image.isEmpty() ? QString() : "image://avatars/" + image;
+    }
+    if (m_avatars.isEmpty() || isGroupChat(chat.details))
         return {};
     for (const auto &address : directAddresses(chat.details)) {
         const auto key = addressKey(address);
@@ -1863,6 +1929,7 @@ void Backend::rebuildChats() {
         emit chatsChanged();
     }
     loadContactAvatars();
+    loadTelegramPhotos();
     bool titleChanged = false;
     bool activeTitleChanged = false;
     for (auto pane = m_panes.begin(); pane != m_panes.end(); ++pane) {

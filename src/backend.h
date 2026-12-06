@@ -163,6 +163,8 @@ private:
     void mergeChats(const QJsonArray &rows, bool telegram, quint64 revision);
     void loadContacts();
     void loadContactAvatars();
+    void loadTelegramPhotos();
+    QString storeAvatar(const QByteArray &bytes);
     void resetAvatars();
     QString chatAvatar(const Chat &chat) const;
     void addPane(const QString &id, qsizetype slot);
@@ -241,6 +243,9 @@ private:
     QHash<QString, QString> m_avatars; // address key -> image id
     QVariantMap m_dismissedReplies;    // chat id -> the message it was dismissed at
     QSet<QString> m_avatarRequested;   // address keys already asked for
+    QHash<QString, QString> m_telegramPhotos; // "<chat id>@<photo id>" -> image id
+    QSet<QString> m_telegramPhotoAsked;       // the same keys, asked for once
+    bool m_loadingTelegramPhoto = false;
     quint64 m_avatarGeneration = 0;
     bool m_loadingAvatars = false;
     QVariantMap m_contactAliases;

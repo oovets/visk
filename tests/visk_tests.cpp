@@ -538,6 +538,14 @@ private slots:
         const QString imessage = BlueBubblesFixture::chatId;
         QCOMPARE(chatRow(backend, telegram).value("title").toString(), QString("Astrid"));
         QVERIFY(chatRow(backend, telegram).value("service").toString().isEmpty());
+        // The helper names the chat's profile photo; Visk asks for it once and shows it.
+        QTRY_VERIFY(chatRow(backend, telegram).value("avatar").toString().startsWith("image://avatars/"));
+        {
+            std::unique_ptr<QQuickImageProvider> avatars(backend.createAvatarProvider());
+            QSize size;
+            avatars->requestImage(chatRow(backend, telegram).value("avatar").toString().section('/', -1), &size, {});
+            QCOMPARE(size, QSize(128, 128));
+        }
 
         backend.openChat(telegram);
         QTRY_COMPARE(backend.messages().size(), 2);

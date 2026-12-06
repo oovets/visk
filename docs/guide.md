@@ -82,7 +82,8 @@ It prompts you for any credentials it needs. Get your API ID and hash under
   Each conversation shows when its last message arrived, who wrote it in a
   group, and whether it came through iMessage or Telegram. One-to-one iMessage
   chats show the contact's photo from your Mac's Contacts when BlueBubbles has
-  one, and initials otherwise. Press
+  one, Telegram chats the person's or group's profile photo, and others show
+  initials. Press
   **Ctrl+Shift+A** to hide or show the avatars; Visk keeps your choice.
 - Use the filters above the conversation list to show **All**, **Unread**, or only
   iMessage or Telegram chats. Questions from the last three days that you have
