@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -16,6 +17,9 @@ constexpr auto originalId = "tg:123:u456:6";
 constexpr auto sentId = "tg:123:u456:8";
 constexpr auto incomingId = "tg:123:u456:9";
 constexpr auto attachmentId = "tgfile:123:u456:7";
+constexpr auto videoId = "tgfile:123:u456:6";
+// The clip saveAttachment copies, named by the test that starts the fixture.
+constexpr auto videoVariable = "VISK_TELEGRAM_FIXTURE_VIDEO";
 
 inline QByteArray photo() {
     return QByteArray::fromBase64("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMILd/9"
@@ -32,12 +36,13 @@ inline void write(const QJsonObject &object) {
 }
 
 inline int serve() {
-    const auto original = message(originalId, "Original Telegram message", 1764500000000LL);
+    auto original = message(originalId, "Original Telegram message", 1764500000000LL);
+    original.insert("attachments", QJsonArray{QJsonObject{{"guid", videoId}, {"mimeType", "video/mp4"}, {"transferName", "clip.mp4"}}});
     auto latest = message(previewId, "Telegram history", 1764500001000LL);
     latest.insert("reactionCounts", QJsonObject{{"👍", 2}});
     latest.insert("threadOriginatorGuid", originalId);
     latest.insert("replyQuote", "Selected quote");
-    latest.insert("attachments", QJsonArray{QJsonObject{{"guid", attachmentId}, {"mimeType", "image/png"}}});
+    latest.insert("attachments", QJsonArray{QJsonObject{{"guid", attachmentId}, {"mimeType", "image/png"}, {"preview", true}}});
     QJsonArray history{latest, original};
     write({{"event", "ready"}, {"available", true}});
 
@@ -65,6 +70,21 @@ inline int serve() {
             write({{"event", "new-message"}, {"data", echo}});
             write({{"event", "new-message"}, {"data", latest}});
         } else if (method == "markRead" && chat == chatId) {
+            write({{"id", id}, {"data", QJsonValue::Null}});
+        } else if (method == "saveAttachment" && request.value("attachmentGuid").toString() == videoId) {
+            QFile source(qEnvironmentVariable(videoVariable));
+            QFile target(request.value("path").toString());
+            const auto bytes = source.open(QIODevice::ReadOnly) ? source.readAll() : QByteArray();
+            if (bytes.isEmpty() || bytes.size() > request.value("limit").toInteger()
+                || !target.open(QIODevice::WriteOnly | QIODevice::NewOnly) || target.write(bytes) != bytes.size()) {
+                write({{"id", id}, {"error", "request_failed"}});
+                continue;
+            }
+            target.close();
+            write({{"event", "progress"}, {"data", QJsonObject{{"path", target.fileName()}, {"received", bytes.size()},
+                                                                 {"total", bytes.size()}}}});
+            write({{"id", id}, {"data", QJsonObject{{"mimeType", "video/mp4"}, {"bytes", bytes.size()}}}});
+        } else if (method == "cancelSave") {
             write({{"id", id}, {"data", QJsonValue::Null}});
         } else if (method == "attachment" && request.value("attachmentGuid").toString() == attachmentId) {
             write({{"id", id}, {"data", QJsonObject{{"base64", QString::fromLatin1(photo().toBase64())}}}});

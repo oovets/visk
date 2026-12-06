@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/oovets/imessage-tui/models"
@@ -16,6 +21,8 @@ type fakeProvider struct {
 	lastReply string
 	lastLimit int
 	downloads int
+	streamed  []string
+	content   []byte
 }
 
 func (f *fakeProvider) Messages(chat string, limit int) ([]models.Message, error) {
@@ -33,6 +40,19 @@ func (f *fakeProvider) DownloadAttachment(models.Attachment) ([]byte, string, er
 	return []byte{1, 2, 3}, "image/jpeg", nil
 }
 
+func (f *fakeProvider) StreamAttachment(_ context.Context, att models.Attachment, w io.Writer, limit int64) (string, error) {
+	f.streamed = append(f.streamed, att.GUID)
+	for chunk := range bytes.SplitSeq(f.content, nil) {
+		if limit -= int64(len(chunk)); limit < 0 {
+			return "", provider.ErrAttachmentTooLarge
+		}
+		if _, err := w.Write(chunk); err != nil {
+			return "", err
+		}
+	}
+	return att.MimeType, nil
+}
+
 func TestSendReplyRequiresAMessageInTheSameChat(t *testing.T) {
 	const chat = "tg:123:u456"
 	for _, tt := range []struct {
@@ -47,7 +67,7 @@ func TestSendReplyRequiresAMessageInTheSameChat(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &fakeProvider{}
 			connection := backend{Provider: fake}
-			b := bridge{backends: backends{map[string]backend{"123": connection}, []backend{connection}}}
+			b := newBridge(backends{map[string]backend{"123": connection}, []backend{connection}}, nil)
 			res := b.handle(request{ID: 1, Method: "send", ChatGUID: chat, Text: "answer", ReplyToGUID: tt.target})
 			if res.Error != tt.wantError {
 				t.Fatalf("error = %q, want %q", res.Error, tt.wantError)
@@ -74,7 +94,7 @@ func TestHistoryRoutesToTheRightChatAndKeepsReactions(t *testing.T) {
 		Attachments:    []models.Attachment{{GUID: image, MimeType: "image/jpeg", FileName: "photo-7.jpg"}},
 	}}}
 	connection := backend{Provider: fake, AttachmentStore: fake}
-	b := bridge{backends: backends{map[string]backend{"123": connection}, []backend{connection}}, photos: make(map[string]photo)}
+	b := newBridge(backends{map[string]backend{"123": connection}, []backend{connection}}, nil)
 	res := b.handle(request{ID: 1, Method: "messages", ChatGUID: chat, Limit: 200})
 	rows, ok := res.Data.([]messageRow)
 	if res.Error != "" || !ok || len(rows) != 1 || fake.lastChat != chat || fake.lastLimit != maxChatCount {
@@ -96,6 +116,9 @@ func TestHistoryRoutesToTheRightChatAndKeepsReactions(t *testing.T) {
 	}
 	if result.ChatGUID != chat || result.ReplyTo != chat+":3" || result.ReplyQuote != "selected text" || result.ReactionCounts["👍"] != 2 {
 		t.Fatalf("message lost metadata: %s", encoded)
+	}
+	if len(rows[0].Attachments) != 1 || !rows[0].Attachments[0].Preview {
+		t.Fatalf("native photo was not marked for preview: %s", encoded)
 	}
 
 	target := b.handle(request{ID: 2, Method: "message", ChatGUID: chat, MessageGUID: chat + ":7"})
@@ -122,5 +145,92 @@ func TestHistoryRoutesToTheRightChatAndKeepsReactions(t *testing.T) {
 	res = b.handle(request{ID: 7, Method: "send", ChatGUID: "iMessage;-;demo@example.invalid", Text: "answer"})
 	if res.Error != "invalid_request" {
 		t.Fatalf("send accepted a different network: %#v", res)
+	}
+}
+
+func TestDocumentsAreSavedToANewFileUnderTheLimit(t *testing.T) {
+	const chat = "tg:123:u456"
+	const video = "tgfile:123:u456:8"
+	fake := &fakeProvider{content: []byte("0123456789"), rows: []models.Message{{
+		GUID: chat + ":8",
+		Attachments: []models.Attachment{{
+			GUID: video, MimeType: "video/mp4", FileName: "clip.mp4", TotalBytes: 10,
+			Path: "/home/someone/clip.mp4", SourceURL: "https://example.invalid/clip",
+		}},
+	}}}
+	connection := backend{Provider: fake, AttachmentStore: fake}
+	var events []progressEvent
+	b := newBridge(backends{map[string]backend{"123": connection}, []backend{connection}}, func(value any) error {
+		if event, ok := value.(progressEvent); ok {
+			events = append(events, event)
+		}
+		return nil
+	})
+	res := b.handle(request{ID: 1, Method: "messages", ChatGUID: chat, Limit: 200})
+	rows, ok := res.Data.([]messageRow)
+	if res.Error != "" || !ok || len(rows) != 1 || len(rows[0].Attachments) != 1 {
+		t.Fatalf("document was not listed: %#v", res)
+	}
+	listed := rows[0].Attachments[0]
+	if listed.Preview || listed.GUID != video || listed.MimeType != "video/mp4" || listed.FileName != "clip.mp4" ||
+		listed.TotalBytes != 10 || listed.Path != "" || listed.SourceURL != "" {
+		t.Fatalf("document row is wrong: %#v", listed)
+	}
+	// Documents never come back in memory.
+	res = b.handle(request{ID: 2, Method: "attachment", ChatGUID: chat, AttachmentGUID: video})
+	if res.Error != "invalid_request" || fake.downloads != 0 {
+		t.Fatalf("document was downloaded into memory: %#v", res)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "clip")
+	save := func(id int64, req request) response {
+		req.ID, req.Method = id, "saveAttachment"
+		return b.handleSave(context.Background(), req)
+	}
+	for _, bad := range []request{
+		{ChatGUID: chat, AttachmentGUID: video, Path: "clip", Limit: 100},
+		{ChatGUID: chat, AttachmentGUID: video, Path: dir + "/../clip", Limit: 100},
+		{ChatGUID: chat, AttachmentGUID: video, Path: path, Limit: 0},
+		{ChatGUID: "tg:123:u999", AttachmentGUID: video, Path: path, Limit: 100},
+		{ChatGUID: chat, AttachmentGUID: "tgfile:123:u456:99", Path: path, Limit: 100},
+	} {
+		if res := save(3, bad); res.Error != "invalid_request" {
+			t.Fatalf("accepted %+v: %#v", bad, res)
+		}
+	}
+	if len(fake.streamed) != 0 {
+		t.Fatal("an invalid save reached Telegram")
+	}
+
+	if res := save(4, request{ChatGUID: chat, AttachmentGUID: video, Path: path, Limit: 4}); res.Error != "too_large" {
+		t.Fatalf("over the limit: %#v", res)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("a partial file was left behind")
+	}
+
+	res = save(5, request{ChatGUID: chat, AttachmentGUID: video, Path: path, Limit: 100})
+	if res.Error != "" {
+		t.Fatalf("save failed: %#v", res)
+	}
+	data, err := os.ReadFile(path)
+	info, statErr := os.Stat(path)
+	if err != nil || statErr != nil || string(data) != "0123456789" || info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved %q, mode %v: %v %v", data, info.Mode(), err, statErr)
+	}
+	if len(events) == 0 || events[0].Data.Path != path || events[0].Data.Total != 10 {
+		t.Fatalf("progress = %#v", events)
+	}
+
+	// An existing file is never written over.
+	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := save(6, request{ChatGUID: chat, AttachmentGUID: video, Path: path, Limit: 100}); res.Error != "request_failed" {
+		t.Fatalf("wrote over a file: %#v", res)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "keep" {
+		t.Fatalf("file became %q", data)
 	}
 }

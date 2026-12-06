@@ -1,5 +1,6 @@
 #include "attachmentimages.h"
 
+#include "attachmentmedia.h"
 #include "backend.h"
 
 #include <QBuffer>
@@ -112,8 +113,8 @@ private:
     const std::shared_ptr<Cache> m_cache;
 };
 
-AttachmentImages::AttachmentImages(Backend &backend, QObject *parent)
-    : QObject(parent), m_backend(backend), m_cache(std::make_shared<Cache>()), m_paneIds(backend.paneIds()) {
+AttachmentImages::AttachmentImages(Backend &backend, AttachmentMedia *media, QObject *parent)
+    : QObject(parent), m_backend(backend), m_media(media), m_cache(std::make_shared<Cache>()), m_paneIds(backend.paneIds()) {
     m_workers.setMaxThreadCount(1);
     m_workers.setExpiryTimeout(7500);
     connect(&backend, &Backend::configuredChanged, this, &AttachmentImages::reset);
@@ -178,7 +179,7 @@ void AttachmentImages::updateOpenConversations() {
     m_paneIds = paneIds;
 
     for (auto it = m_queued.begin(); it != m_queued.end();) {
-        if (m_backend.hasImageAttachment(*it)) {
+        if (hasPreview(*it)) {
             ++it;
         } else {
             m_pending.remove(*it);
@@ -196,17 +197,26 @@ void AttachmentImages::startQueued() {
         const auto id = m_queued.dequeue();
         const auto generation = m_generation;
         ++m_active;
-        const bool started = m_backend.fetchImage(id, [guard = QPointer<AttachmentImages>(this), id, generation](QByteArray bytes) {
+        auto finished = [guard = QPointer<AttachmentImages>(this), id, generation](QByteArray bytes) {
             if (!guard || guard->m_generation != generation)
                 return;
             if (bytes.isEmpty() || bytes.size() > maxEncodedBytes)
                 guard->complete(id, generation, {});
             else
                 guard->decode(id, generation, std::move(bytes));
-        });
-        if (!started) {
+        };
+        const bool video = m_backend.attachmentInfo(id).value("kind") == "video";
+        const bool started = video ? m_media && m_media->poster(id, std::move(finished))
+                                   : m_backend.fetchImage(id, std::move(finished));
+        if (!started && generation == m_generation && m_pending.contains(id)) {
             --m_active;
             m_pending.remove(id);
+            // A video without a poster frame still shows as a video, so say
+            // there is none rather than leave the tile loading.
+            if (video) {
+                recordFailure(id);
+                emit changed(id);
+            }
         }
     }
 }
@@ -226,10 +236,7 @@ void AttachmentImages::complete(const QString &id, quint64 generation, QImage im
     --m_active;
     m_pending.remove(id);
     if (image.isNull()) {
-        m_failures.insert(id);
-        m_failureOrder.enqueue(id);
-        while (m_failureOrder.size() > maxFailures)
-            m_failures.remove(m_failureOrder.dequeue());
+        recordFailure(id);
     } else {
         const auto cost = image.sizeInBytes();
         QMutexLocker lock(&m_cache->mutex);
@@ -237,6 +244,17 @@ void AttachmentImages::complete(const QString &id, quint64 generation, QImage im
     }
     startQueued();
     emit changed(id);
+}
+
+void AttachmentImages::recordFailure(const QString &id) {
+    m_failures.insert(id);
+    m_failureOrder.enqueue(id);
+    while (m_failureOrder.size() > maxFailures)
+        m_failures.remove(m_failureOrder.dequeue());
+}
+
+bool AttachmentImages::hasPreview(const QString &id) const {
+    return m_backend.hasImageAttachment(id) || m_backend.attachmentInfo(id).value("kind") == "video";
 }
 
 QString AttachmentImages::key(const QString &id) const {

@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/oovets/imessage-tui v0.0.0-20261120134015-019e0c5fc279
+	github.com/oovets/imessage-tui v0.0.0-20261206192004-807e655b7a27
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/sys v0.47.0
 )

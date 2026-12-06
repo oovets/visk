@@ -9,7 +9,8 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Widgets Test)
+# Multimedia is loaded by Main.qml's player; only the tests link it, to watch its frames.
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Widgets Test Multimedia)
 find_package(LayerShellQt REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBYAML REQUIRED IMPORTED_TARGET yaml-0.1)
@@ -48,7 +49,7 @@ endif()
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
 add_executable(visk_tests tests/visk_tests.cpp src/resources.qrc)
-target_link_libraries(visk_tests PRIVATE visk_core Qt6::Test)
+target_link_libraries(visk_tests PRIVATE visk_core Qt6::Test Qt6::Multimedia)
 add_test(NAME visk_tests COMMAND visk_tests)
 set_tests_properties(visk_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 add_executable(connectionsettings_tests tests/connectionsettings_tests.cpp)

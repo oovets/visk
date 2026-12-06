@@ -16,7 +16,9 @@
 #include <QUrl>
 
 #include "attachmentimages.h"
+#include "attachmentmedia.h"
 #include "backend.h"
+#include "composeredits.h"
 #include "connectionsettings.h"
 #include "desktopcontrols.h"
 #include "theme.h"
@@ -59,6 +61,11 @@ int main(int argc, char *argv[]) {
     if (argc == 2 && QByteArrayView(argv[1]) == "--import-environment")
         return importEnvironment(argc, argv);
 
+    // The player only ever opens attachments Visk downloaded itself, so it
+    // never needs a network protocol, even when a file asks for one.
+    if (!qEnvironmentVariableIsSet("QT_FFMPEG_PROTOCOL_WHITELIST"))
+        qputenv("QT_FFMPEG_PROTOCOL_WHITELIST", "file");
+
     QApplication app(argc, argv);
     app.setApplicationName("visk");
     app.setApplicationVersion("0.1.0");
@@ -94,7 +101,9 @@ int main(int argc, char *argv[]) {
 
     Theme theme;
     Backend backend;
-    AttachmentImages attachmentImages(backend);
+    AttachmentMedia attachmentMedia(backend);
+    AttachmentImages attachmentImages(backend, &attachmentMedia);
+    ComposerEdits composerEdits;
     ConnectionSettings connection;
     QObject::connect(&connection, &ConnectionSettings::connectionAvailable, &backend, &Backend::openConnection);
     QObject::connect(&translator, &Translator::changed, &backend, &Backend::retranslate);
@@ -107,6 +116,8 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
     engine.rootContext()->setContextProperty("attachmentImages", &attachmentImages);
+    engine.rootContext()->setContextProperty("attachmentMedia", &attachmentMedia);
+    engine.rootContext()->setContextProperty("composerEdits", &composerEdits);
     engine.rootContext()->setContextProperty("connection", &connection);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())

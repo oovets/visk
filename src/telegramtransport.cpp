@@ -16,6 +16,8 @@ namespace {
 constexpr int startupTimeout = 60000;
 constexpr int responseTimeout = 40000;
 constexpr int attachmentTimeout = 70000;
+// The helper gives up on a save after 30 minutes; this is its backstop.
+constexpr int saveTimeout = 31 * 60 * 1000;
 constexpr qsizetype readChunk = 64 * 1024;
 constexpr qsizetype maxRequestFrame = 64 * 1024;
 constexpr qsizetype maxQueuedBytes = 256 * 1024;
@@ -116,7 +118,8 @@ void TelegramTransport::request(const QString &method, QJsonObject args, Complet
         return;
     }
 
-    const int timeout = method == u"attachment" ? attachmentTimeout : responseTimeout;
+    const int timeout = method == u"saveAttachment" ? saveTimeout
+                      : method == u"attachment" ? attachmentTimeout : responseTimeout;
     m_requests.insert(m_nextId, {QDeadlineTimer(timeout), std::move(done)});
     if (m_process.write(frame) != frame.size()) {
         fail(QStringLiteral("unavailable"));
@@ -238,7 +241,7 @@ void TelegramTransport::armDeadline() {
         m_requestTimeout.stop();
         return;
     }
-    qint64 earliest = attachmentTimeout;
+    qint64 earliest = saveTimeout;
     for (const auto &request : std::as_const(m_requests))
         earliest = std::min(earliest, request.deadline.remainingTime());
     m_requestTimeout.start(static_cast<int>(earliest));

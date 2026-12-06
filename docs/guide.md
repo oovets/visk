@@ -19,7 +19,7 @@ Build Visk from source on Arch Linux or Omarchy.
 
 ```sh
 sudo pacman -S --needed git base-devel cmake dbus go qt6-base qt6-declarative \
-  qt6-wayland qt6-svg layer-shell-qt libyaml libsecret libsoup3
+  qt6-multimedia qt6-wayland qt6-svg layer-shell-qt libyaml libsecret libsoup3 ffmpeg
 
 git clone https://github.com/oovets/visk.git
 cd visk
@@ -77,20 +77,29 @@ It prompts you for any credentials it needs. Get your API ID and hash under
 
 ## Using Visk
 
-- Press **Ctrl+K** to find conversations by name. Visk uses contact names from
+- Press **Ctrl+F** to find conversations by name. Visk uses contact names from
   BlueBubbles when available, and a dot marks chats with unread messages.
 - Open a direct conversation and click the pencil or press **F2** to set a
   local contact alias. Remove the alias in the same dialog to restore the
   original name.
 - Press **Ctrl+D** in a chat to choose a second conversation. The chats appear
-  one above the other. Click a chat’s header to write in it. Press **Ctrl+D**
-  again to return to the selected conversation.
+  one above the other. Click either chat to write in it. Press **Ctrl+D** again
+  to return to the selected conversation.
 - Hover over a message and click **↩** to reply. The original appears above the
   writing field until you send the reply or close the quote. In the chat,
   replies show a short quote and who sent it. Reactions appear under the
   message they belong to.
+- Type a standalone smiley such as `:-)`, `;)` or `<3` to turn it into an emoji.
+  Press **Ctrl+Z** to keep the original text.
 - Click a link to open it in your browser. Click a photo to open it fullscreen,
   choose **100%** for original size, and press **Esc** to return to the chat.
+- Videos show a still frame with a play button, and voice messages and other
+  audio show as a card. Click one to play it fullscreen: **Space** plays
+  and pauses, **←** / **→** skip five seconds, **M** mutes, and **Esc** returns
+  to the chat. Visk keeps downloaded media in a private folder under
+  `~/.cache/visk` and deletes it when it quits. Videos over 64 MB show their
+  name instead of a still frame, and files over 512 MB do not play in Visk.
+- Other files show their name, size and type in the chat.
 
 ## Tray and global shortcut
 
@@ -116,15 +125,18 @@ Use the full path to the binary if `~/.local/bin` is missing from your session's
 | ↑ / ↓ | Move through the conversation list |
 | Enter | Open the selected conversation or send a message |
 | Shift+Enter | Insert a line break |
-| Ctrl+K | Find a conversation |
+| Ctrl+F / Ctrl+K | Find a conversation |
 | F2 | Edit the current contact's alias |
 | Ctrl+↑ / Ctrl+↓ | Grow or shrink the window |
 | Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
 | Ctrl+Shift+R | Reload the current view |
 | Ctrl+T | Show or hide message timestamps, which start hidden |
-| Esc | Cancel a reply, go back, close the photo viewer, or hide Visk |
-| Ctrl+W | Hide Visk or close the photo viewer |
+| Esc | Close search, cancel a reply, go back, close the photo viewer or player, or hide Visk |
+| Ctrl+W | Hide Visk, or close the photo viewer or player |
+| Space | Play or pause in the player |
+| ← / → | Skip back or forward five seconds in the player |
+| M | Mute or unmute the player |
 | Ctrl+Q | Quit Visk |
 | F1 | Show keyboard shortcuts |
 

@@ -3,6 +3,8 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkReply>
@@ -105,23 +107,49 @@ bool validResourceId(const QString &id) {
     return guidPattern.match(id).hasMatch();
 }
 
-bool isImageAttachment(const QJsonObject &attachment) {
-    if (attachment.value("hideAttachment").toBool())
-        return false;
-    if (!validResourceId(attachment.value("guid").toString()))
-        return false;
-    const auto mime = attachment.value("mimeType").toString().section(';', 0, 0).trimmed().toLower();
-    if (mime.startsWith("image/"))
-        return mime != "image/svg+xml";
-    if (!mime.isEmpty() && mime != "application/octet-stream")
-        return false;
+QString attachmentMime(const QJsonObject &attachment) {
+    return attachment.value("mimeType").toString().section(';', 0, 0).trimmed().toLower();
+}
 
-    // Older servers can leave the MIME type empty even for a normal photo.
+QString attachmentSuffix(const QJsonObject &attachment) {
+    const auto name = attachment.value("transferName").toString();
+    return name.contains('.') ? name.section('.', -1).toLower() : QString();
+}
+
+enum class AttachmentKind { Hidden, Image, Video, Audio, File };
+
+AttachmentKind attachmentKind(const QJsonObject &attachment) {
+    const auto id = attachment.value("guid").toString();
+    if (attachment.value("hideAttachment").toBool() || !validResourceId(id))
+        return AttachmentKind::Hidden;
+    // Messages renders link previews from these payloads. The link is in the
+    // message text already, and the payload means nothing to anything else.
+    const auto suffix = attachmentSuffix(attachment);
+    if (suffix == "pluginpayloadattachment")
+        return AttachmentKind::Hidden;
+
+    // Older servers can leave the MIME type empty even for a normal photo or video.
     static const QSet<QString> imageSuffixes{
         "avif", "bmp", "gif", "heic", "heif", "jpeg", "jpg", "png", "tif", "tiff", "webp",
     };
-    const auto name = attachment.value("transferName").toString();
-    return name.contains('.') && imageSuffixes.contains(name.section('.', -1).toLower());
+    static const QSet<QString> videoSuffixes{"3gp", "m4v", "mkv", "mov", "mp4", "webm"};
+    static const QSet<QString> audioSuffixes{"aac", "amr", "caf", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav"};
+    const auto mime = attachmentMime(attachment);
+    const bool untyped = mime.isEmpty() || mime == "application/octet-stream";
+    if (mime.startsWith("image/") || (untyped && imageSuffixes.contains(suffix))) {
+        // The Telegram helper downloads native photos only, and marks them.
+        const bool downloadable = !id.startsWith("tgfile:") || attachment.value("preview").toBool();
+        return mime != "image/svg+xml" && downloadable ? AttachmentKind::Image : AttachmentKind::File;
+    }
+    if (mime.startsWith("video/") || (untyped && videoSuffixes.contains(suffix)))
+        return AttachmentKind::Video;
+    if (mime.startsWith("audio/") || (untyped && audioSuffixes.contains(suffix)))
+        return AttachmentKind::Audio;
+    return AttachmentKind::File;
+}
+
+bool isImageAttachment(const QJsonObject &attachment) {
+    return attachmentKind(attachment) == AttachmentKind::Image;
 }
 
 QStringList imageAttachments(const QJsonObject &message) {
@@ -133,6 +161,38 @@ QStringList imageAttachments(const QJsonObject &message) {
     }
     ids.removeDuplicates();
     return ids;
+}
+
+// Describes an attachment that is not shown as an inline photo. Videos and
+// audio play; anything else is described by its name, size and type.
+QVariantMap fileAttachment(const QJsonObject &attachment) {
+    const auto kind = attachmentKind(attachment);
+    if (kind == AttachmentKind::Hidden || kind == AttachmentKind::Image)
+        return {};
+    const auto id = attachment.value("guid").toString();
+    const bool media = kind == AttachmentKind::Video || kind == AttachmentKind::Audio;
+    const auto bytes = attachment.value("totalBytes").toInteger(-1);
+    return {
+        {"id", id},
+        {"kind", kind == AttachmentKind::Video ? "video" : kind == AttachmentKind::Audio ? "audio" : "file"},
+        {"name", attachment.value("transferName").toString().section('/', -1).left(200)},
+        {"size", bytes >= 0 ? bytes : -1},
+        {"playable", media},
+    };
+}
+
+QVariantList fileAttachments(const QJsonObject &message) {
+    QVariantList files;
+    QSet<QString> seen;
+    for (const auto &value : message.value("attachments").toArray()) {
+        auto file = fileAttachment(value.toObject());
+        const auto id = file.value("id").toString();
+        if (!file.isEmpty() && !seen.contains(id)) {
+            seen.insert(id);
+            files.append(std::move(file));
+        }
+    }
+    return files;
 }
 
 bool isGroupChat(const QJsonObject &chat) {
@@ -695,19 +755,113 @@ std::function<void()> Backend::fetchTelegramImage(const QString &id, qint64 size
     return [canceled] { *canceled = true; };
 }
 
-bool Backend::hasImageAttachment(const QString &id) const {
-    const auto belongsToChat = [&](const Message &message) {
-        const auto attachments = message.data.value("attachments").toArray();
-        return std::any_of(attachments.cbegin(), attachments.cend(), [&](const QJsonValue &value) {
-            const auto attachment = value.toObject();
-            return attachment.value("guid").toString() == id && isImageAttachment(attachment);
-        });
-    };
+QJsonObject Backend::findAttachment(const QString &id, const std::function<bool(const QJsonObject &)> &accept) const {
+    // Only an attachment of a message in an open conversation, so a request
+    // cannot reach files the window never showed.
     const bool telegram = id.startsWith("tgfile:");
-    for (auto pane = m_panes.cbegin(); pane != m_panes.cend(); ++pane)
-        if (isTelegram(pane.key()) == telegram && std::any_of(pane->messages.cbegin(), pane->messages.cend(), belongsToChat))
-            return true;
-    return false;
+    for (auto pane = m_panes.cbegin(); pane != m_panes.cend(); ++pane) {
+        if (isTelegram(pane.key()) != telegram)
+            continue;
+        for (const auto &message : pane->messages) {
+            for (const auto &value : message.data.value("attachments").toArray()) {
+                const auto attachment = value.toObject();
+                if (attachment.value("guid").toString() == id && accept(attachment))
+                    return attachment;
+            }
+        }
+    }
+    return {};
+}
+
+bool Backend::hasImageAttachment(const QString &id) const {
+    return !findAttachment(id, isImageAttachment).isEmpty();
+}
+
+QVariantMap Backend::attachmentInfo(const QString &id) const {
+    if (id.isEmpty() || id.size() > 512)
+        return {};
+    return fileAttachment(findAttachment(id, [](const QJsonObject &attachment) {
+        return !fileAttachment(attachment).isEmpty();
+    }));
+}
+
+std::function<void()> Backend::downloadAttachment(const QString &id, const QString &path, qint64 sizeLimit,
+                                                  std::function<void(bool)> finished,
+                                                  std::function<void(qint64, qint64)> progress) {
+    if (path.isEmpty() || QFileInfo::exists(path) || !attachmentInfo(id).value("playable").toBool())
+        return {};
+    if (id.startsWith("tgfile:"))
+        return saveTelegramAttachment(id, path, sizeLimit, std::move(finished), std::move(progress));
+    if (!blueBubblesConfigured())
+        return {};
+
+    // The file is new and only this user's, like the folder it is in.
+    auto file = std::make_shared<QFile>(path);
+    if (!file->open(QIODevice::WriteOnly | QIODevice::NewOnly, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        return {};
+    const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
+    const auto target = file;
+    finished = [file, finished = std::move(finished)](bool ok) {
+        ok = ok && file->flush();
+        file->close();
+        if (!ok)
+            file->remove();
+        finished(ok);
+    };
+    auto failed = std::make_shared<bool>(false);
+    const QPointer<QNetworkReply> reply = request(endpoint("/api/v1/attachment/" + encodedId + "/download"), "GET",
+                                                  {}, {}, requestTimeout,
+                                                  [target, failed, finished = std::move(finished)](QNetworkReply *reply) {
+        bool ok = succeeded(reply) && !*failed && target;
+        if (ok) {
+            const auto rest = reply->readAll();
+            ok = target->write(rest) == rest.size();
+        }
+        finished(ok);
+    }, sizeLimit);
+    if (progress)
+        connect(reply, &QNetworkReply::downloadProgress, reply, progress);
+    // Write as it arrives, so a long video never sits in memory whole.
+    connect(reply, &QNetworkReply::readyRead, reply, [reply = reply.data(), target, failed] {
+        const auto chunk = reply->readAll();
+        if (target->write(chunk) != chunk.size()) {
+            *failed = true;
+            reply->abort();
+        }
+    });
+    return [reply] {
+        if (reply)
+            reply->abort();
+    };
+}
+
+std::function<void()> Backend::saveTelegramAttachment(const QString &id, const QString &path, qint64 sizeLimit,
+                                                      std::function<void(bool)> finished,
+                                                      std::function<void(qint64, qint64)> progress) {
+    if (!m_telegramConnected)
+        return {};
+    // The helper streams the file to this path itself, so a long video never
+    // crosses the pipe or sits in either process's memory.
+    if (progress)
+        m_telegramSaveProgress.insert(path, std::move(progress));
+    auto canceled = std::make_shared<bool>(false);
+    m_telegram.request("saveAttachment", {{"attachmentGuid", id}, {"path", path}, {"limit", sizeLimit}},
+                       [this, guard = QPointer<Backend>(this), path, canceled, finished = std::move(finished)](QJsonValue, QString failure) {
+        if (guard)
+            m_telegramSaveProgress.remove(path);
+        if (*canceled)
+            return;
+        if (!failure.isEmpty())
+            QFile::remove(path);
+        finished(failure.isEmpty() && QFileInfo(path).isFile());
+    });
+    return [this, guard = QPointer<Backend>(this), path, canceled] {
+        *canceled = true;
+        if (!guard)
+            return;
+        m_telegramSaveProgress.remove(path);
+        m_telegram.request("cancelSave", {{"path", path}}, [](QJsonValue, QString) {});
+    };
 }
 
 QNetworkReply *Backend::fetchAttachmentImage(const QString &id, int width, qint64 sizeLimit,
@@ -877,6 +1031,12 @@ void Backend::loadTelegramChats() {
 void Backend::handleTelegramEvent(const QString &event, const QJsonObject &data) {
     if (!m_telegramConnected)
         return;
+    if (event == "progress") {
+        const auto path = data.value("path").toString();
+        if (const auto progress = m_telegramSaveProgress.value(path))
+            progress(data.value("received").toInteger(), data.value("total").toInteger());
+        return;
+    }
     if (event == "resync") {
         loadTelegramChats();
         for (const auto &id : paneIds())
@@ -1554,15 +1714,14 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
     QVariantList messages;
     QSet<QString> replyTargets;
     const auto appendMessage = [&](const QJsonObject &message, const Outgoing *outgoing = nullptr) {
-        const auto attachments = message.value("attachments").toArray();
         const auto images = imageAttachments(message);
-        const bool hasOnlyImages = !images.isEmpty()
-            && std::all_of(attachments.cbegin(), attachments.cend(), [](const QJsonValue &attachment) {
-                return attachment.toObject().value("hideAttachment").toBool() || isImageAttachment(attachment.toObject());
-            });
-        const auto text = hasOnlyImages && message.value("text").toString().trimmed().isEmpty()
+        const auto files = fileAttachments(message);
+        // Every attachment that is not hidden shows itself, so an "Attachment"
+        // label is only left for a message whose attachments cannot be shown.
+        const bool showsAttachments = !images.isEmpty() || !files.isEmpty();
+        const auto text = showsAttachments && message.value("text").toString().trimmed().isEmpty()
             ? QString() : messageText(message);
-        if (text.isEmpty() && images.isEmpty())
+        if (text.isEmpty() && !showsAttachments)
             return;
         const auto id = message.value("guid").toString();
         const auto target = replyParent(message);
@@ -1588,6 +1747,7 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
             {"text", text},
             {"styledText", MessageLinks::styledText(text)},
             {"images", images},
+            {"files", files},
             {"reactions", reactions},
             {"reply", quote},
             {"canReply", !outgoing && validResourceId(id)},

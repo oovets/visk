@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 
+class AttachmentMedia;
 class Backend;
 class QImage;
 class QQuickImageProvider;
@@ -22,7 +23,8 @@ class AttachmentImages : public QObject {
     Q_PROPERTY(bool fullFailed READ fullFailed NOTIFY fullChanged)
 
 public:
-    explicit AttachmentImages(Backend &backend, QObject *parent = nullptr);
+    // Video tiles get their poster frame from media; without it they get none.
+    explicit AttachmentImages(Backend &backend, AttachmentMedia *media = nullptr, QObject *parent = nullptr);
     ~AttachmentImages() override;
 
     QQuickImageProvider *createProvider() const;
@@ -47,6 +49,8 @@ private:
     void startQueued();
     void decode(const QString &id, quint64 generation, QByteArray bytes);
     void complete(const QString &id, quint64 generation, QImage image);
+    void recordFailure(const QString &id);
+    bool hasPreview(const QString &id) const;
     QString key(const QString &id) const;
     void cancelFull();
     void startFullRequest();
@@ -55,6 +59,7 @@ private:
     void failFull();
 
     Backend &m_backend;
+    const QPointer<AttachmentMedia> m_media;
     const std::shared_ptr<Cache> m_cache;
     QStringList m_paneIds;
     QQueue<QString> m_queued;

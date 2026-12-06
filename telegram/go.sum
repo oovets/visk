@@ -64,8 +64,8 @@ github.com/mattn/go-isatty v0.0.22 h1:j8l17JJ9i6VGPUFUYoTUKPSgKe/83EYU2zBC7YNKMw
 github.com/mattn/go-isatty v0.0.22/go.mod h1:ZXfXG4SQHsB/w3ZeOYbR0PrPwLy+n6xiMrJlRFqopa4=
 github.com/ogen-go/ogen v1.23.0 h1:QaWeKm2KZ2zy7NkqqO1Vdl5idNqlG+svxdgwVAX+zbo=
 github.com/ogen-go/ogen v1.23.0/go.mod h1:bwwvC3AmCV+LrL5lazyQwwof90402mdcSyI0FOzzpfM=
-github.com/oovets/imessage-tui v0.0.0-20261120134015-019e0c5fc279 h1:a3PuNaXXp1aotpoemy6hkIuU6JP0VJLUWxqmJFNBHUY=
-github.com/oovets/imessage-tui v0.0.0-20261120134015-019e0c5fc279/go.mod h1:fCeeDzNOhI7ZfttoFcYXmDcHmDhMdP1Ms+unYuYs9Pc=
+github.com/oovets/imessage-tui v0.0.0-20261206192004-807e655b7a27 h1:3wDQyYTvZvub9/k1yVpTF3DNZ1koNcVb0SqMl0KQBFk=
+github.com/oovets/imessage-tui v0.0.0-20261206192004-807e655b7a27/go.mod h1:fCeeDzNOhI7ZfttoFcYXmDcHmDhMdP1Ms+unYuYs9Pc=
 github.com/pelletier/go-toml/v2 v2.2.4 h1:mye9XuhQ6gvn5h28+VilKrrPoQVanw5PMw/TB0t5Ec4=
 github.com/pelletier/go-toml/v2 v2.2.4/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=

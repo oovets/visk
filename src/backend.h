@@ -59,6 +59,11 @@ public:
     void setWindowActive(bool active);
     void restoreTelegram();
     bool hasImageAttachment(const QString &id) const;
+    QVariantMap attachmentInfo(const QString &id) const;
+    // Downloads a video or audio attachment into a new file at path.
+    std::function<void()> downloadAttachment(const QString &id, const QString &path, qint64 sizeLimit,
+                                             std::function<void(bool)> finished,
+                                             std::function<void(qint64, qint64)> progress = {});
     bool fetchImage(const QString &id, std::function<void(QByteArray)> finished);
     std::function<void()> fetchFullImage(const QString &id, std::function<void(QByteArray)> finished);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
@@ -135,6 +140,7 @@ private:
                            const QByteArray &contentType, int timeout, ReplyHandler handler, qint64 sizeLimit = 0);
     QNetworkReply *fetchAttachmentImage(const QString &id, int width, qint64 sizeLimit,
                                         std::function<void(QByteArray)> finished);
+    QJsonObject findAttachment(const QString &id, const std::function<bool(const QJsonObject &)> &accept) const;
     QUrl endpoint(const QString &path) const;
     void setError(Error error);
     void setLive(bool live);
@@ -178,6 +184,9 @@ private:
     void loadTelegramChats();
     void markTelegramRead(const QString &id);
     std::function<void()> fetchTelegramImage(const QString &id, qint64 sizeLimit, std::function<void(QByteArray)> finished);
+    std::function<void()> saveTelegramAttachment(const QString &id, const QString &path, qint64 sizeLimit,
+                                                 std::function<void(bool)> finished,
+                                                 std::function<void(qint64, qint64)> progress);
 
     void startFeed();
     void handleFeedPacket(const QByteArray &packet);
@@ -208,6 +217,7 @@ private:
     QStringList m_paneOrder;
     QQueue<Outgoing> m_outgoing;
     QList<Outgoing> m_acceptedOutgoing;
+    QHash<QString, std::function<void(qint64, qint64)>> m_telegramSaveProgress;
     QHash<QString, QString> m_contacts;
     QVariantMap m_contactAliases;
     QVariantMap m_telegramAliases;

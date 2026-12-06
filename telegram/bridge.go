@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/oovets/imessage-tui/models"
 	"github.com/oovets/imessage-tui/provider"
@@ -21,6 +24,9 @@ const (
 	maxAttachment  = 48 * 1024 * 1024
 	maxChatCount   = 100
 	maxPhotos      = 4096
+	maxSave        = 1024 * 1024 * 1024
+	maxSaves       = 2
+	saveTimeout    = 30 * time.Minute
 )
 
 type request struct {
@@ -33,6 +39,7 @@ type request struct {
 	Text           string `json:"text"`
 	ReplyToGUID    string `json:"replyToGuid"`
 	EchoGUID       string `json:"echoGuid"`
+	Path           string `json:"path"`
 }
 
 type response struct {
@@ -45,6 +52,17 @@ type readyEvent struct {
 	Event     string `json:"event"`
 	Available bool   `json:"available"`
 	Error     string `json:"error,omitempty"`
+}
+
+type progressEvent struct {
+	Event string       `json:"event"`
+	Data  progressData `json:"data"`
+}
+
+type progressData struct {
+	Path     string `json:"path"`
+	Received int64  `json:"received"`
+	Total    int64  `json:"total"`
 }
 
 type updateEvent struct {
@@ -68,15 +86,24 @@ type previewRow struct {
 
 type messageRow struct {
 	models.Message
-	ChatGUID       string              `json:"chatGuid"`
-	Attachments    []models.Attachment `json:"attachments"`
-	HasAttachments bool                `json:"hasAttachments"`
-	ReactionCounts map[string]int      `json:"reactionCounts"`
+	ChatGUID       string          `json:"chatGuid"`
+	Attachments    []attachmentRow `json:"attachments"`
+	HasAttachments bool            `json:"hasAttachments"`
+	ReactionCounts map[string]int  `json:"reactionCounts"`
+}
+
+// attachmentRow names a message's photo or file for Visk. Preview marks a
+// native photo, the only kind the attachment method hands back in memory;
+// anything else is saved to a file with saveAttachment.
+type attachmentRow struct {
+	models.Attachment
+	Preview bool `json:"preview,omitempty"`
 }
 
 type photo struct {
 	chatGUID   string
 	attachment models.Attachment
+	preview    bool
 }
 
 type bridge struct {
@@ -84,12 +111,15 @@ type bridge struct {
 	photoMu sync.Mutex
 	photos  map[string]photo
 	order   []string
+	write   func(any) error
+	saveMu  sync.Mutex
+	saves   map[string]context.CancelFunc
+	slots   chan struct{}
 }
 
 func serve(ctx context.Context, in io.Reader, out io.Writer, backends backends, status string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	b := bridge{backends: backends, photos: make(map[string]photo)}
 	var outputMu sync.Mutex
 	encoder := json.NewEncoder(out)
 	write := func(value any) error {
@@ -97,6 +127,7 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, backends backends, 
 		defer outputMu.Unlock()
 		return encoder.Encode(value)
 	}
+	b := newBridge(backends, write)
 	if err := write(readyEvent{"ready", len(backends.ordered) > 0, status}); err != nil {
 		return errors.New("could not write Telegram status")
 	}
@@ -136,6 +167,16 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, backends backends, 
 			}
 			continue
 		}
+		if req.Method == "saveAttachment" {
+			// A video can take minutes. It runs beside the workers, so photos
+			// and sends never wait behind it.
+			go func() {
+				if err := write(b.handleSave(ctx, req)); err != nil {
+					cancel()
+				}
+			}()
+			continue
+		}
 		select {
 		case requests <- req:
 		default:
@@ -148,6 +189,11 @@ func serve(ctx context.Context, in io.Reader, out io.Writer, backends backends, 
 		return errors.New("could not read Telegram request")
 	}
 	return nil
+}
+
+func newBridge(backends backends, write func(any) error) *bridge {
+	return &bridge{backends: backends, photos: make(map[string]photo), write: write,
+		saves: make(map[string]context.CancelFunc), slots: make(chan struct{}, maxSaves)}
 }
 
 func (b *bridge) forward(ctx context.Context, stream provider.Stream, write func(any) error) {
@@ -198,6 +244,14 @@ func (b *bridge) handle(req request) response {
 	}
 	if req.Method == "attachment" {
 		res.Data, res.Error = b.attachment(req)
+		return res
+	}
+	if req.Method == "cancelSave" {
+		b.saveMu.Lock()
+		if stop, found := b.saves[req.Path]; found {
+			stop()
+		}
+		b.saveMu.Unlock()
 		return res
 	}
 	connection, found := b.forChat(req.ChatGUID)
@@ -328,10 +382,16 @@ func previewTime(chat chatRow) int64 {
 func (b *bridge) message(chatGUID string, msg models.Message) messageRow {
 	row := messageRow{Message: msg, ChatGUID: chatGUID, ReactionCounts: msg.ReactionCounts, HasAttachments: len(msg.Attachments) > 0}
 	for _, att := range msg.Attachments {
-		if nativePhoto(msg.GUID, att) {
-			row.Attachments = append(row.Attachments, att)
-			b.rememberPhoto(chatGUID, att)
+		if att.GUID == "" {
+			continue
 		}
+		preview := nativePhoto(msg.GUID, att)
+		b.rememberPhoto(chatGUID, att, preview)
+		// Paths and URLs stay in the helper: Visk only needs to know what it is.
+		row.Attachments = append(row.Attachments, attachmentRow{
+			Attachment: models.Attachment{GUID: att.GUID, MimeType: att.MimeType, FileName: att.FileName, TotalBytes: att.TotalBytes},
+			Preview:    preview,
+		})
 	}
 	if len(row.Attachments) == 0 {
 		if account, peer, id, ok := telegram.ParseMessageGUID(msg.GUID); ok {
@@ -341,16 +401,16 @@ func (b *bridge) message(chatGUID string, msg models.Message) messageRow {
 	return row
 }
 
-// Native Telegram photos are bounded by Telegram's image pipeline. Leave
-// arbitrary documents (including image documents) as an attachment label,
-// since the provider's download API buffers the file before returning it.
+// Native Telegram photos are bounded by Telegram's image pipeline, so only
+// they come back in memory. Documents, image documents included, can be any
+// size and are only ever streamed to a file, under a limit.
 func nativePhoto(guid string, attachment models.Attachment) bool {
 	account, peer, id, ok := telegram.ParseMessageGUID(guid)
 	return ok && attachment.GUID == telegram.FileGUID(account, peer, id) &&
 		attachment.MimeType == "image/jpeg" && attachment.FileName == "photo-"+strconv.Itoa(id)+".jpg"
 }
 
-func (b *bridge) rememberPhoto(chatGUID string, att models.Attachment) {
+func (b *bridge) rememberPhoto(chatGUID string, att models.Attachment, preview bool) {
 	b.photoMu.Lock()
 	defer b.photoMu.Unlock()
 	if _, exists := b.photos[att.GUID]; !exists {
@@ -360,7 +420,7 @@ func (b *bridge) rememberPhoto(chatGUID string, att models.Attachment) {
 		}
 		b.order = append(b.order, att.GUID)
 	}
-	b.photos[att.GUID] = photo{chatGUID, att}
+	b.photos[att.GUID] = photo{chatGUID, att, preview}
 }
 
 func (b *bridge) invalidatePhoto(guid string) {
@@ -375,7 +435,7 @@ func (b *bridge) attachment(req request) (any, string) {
 	b.photoMu.Lock()
 	item, found := b.photos[req.AttachmentGUID]
 	b.photoMu.Unlock()
-	if !found || item.attachment.GUID == "" || (req.ChatGUID != "" && item.chatGUID != req.ChatGUID) {
+	if !found || !item.preview || item.attachment.GUID == "" || (req.ChatGUID != "" && item.chatGUID != req.ChatGUID) {
 		return nil, "invalid_request"
 	}
 	connection, found := b.forChat(item.chatGUID)
@@ -397,4 +457,102 @@ func limitAttachment(value int) int {
 		return maxAttachment
 	}
 	return min(value, maxAttachment)
+}
+
+func (b *bridge) handleSave(ctx context.Context, req request) response {
+	res := response{ID: req.ID}
+	if len(b.ordered) == 0 {
+		res.Error = "unavailable"
+		return res
+	}
+	res.Data, res.Error = b.saveAttachment(ctx, req)
+	return res
+}
+
+// saveAttachment streams a listed photo or file into a new file at the path
+// Visk chose in its private cache folder, stopping at the limit it gave.
+func (b *bridge) saveAttachment(ctx context.Context, req request) (any, string) {
+	if !filepath.IsAbs(req.Path) || filepath.Clean(req.Path) != req.Path || req.Limit <= 0 || req.Limit > maxSave {
+		return nil, "invalid_request"
+	}
+	b.photoMu.Lock()
+	item, found := b.photos[req.AttachmentGUID]
+	b.photoMu.Unlock()
+	if !found || item.attachment.GUID == "" || (req.ChatGUID != "" && item.chatGUID != req.ChatGUID) {
+		return nil, "invalid_request"
+	}
+	connection, found := b.forChat(item.chatGUID)
+	if !found {
+		return nil, "invalid_request"
+	}
+	streamer, ok := connection.AttachmentStore.(provider.AttachmentStreamer)
+	if !ok {
+		return nil, "unavailable"
+	}
+
+	ctx, stop := context.WithTimeout(ctx, saveTimeout)
+	defer stop()
+	b.saveMu.Lock()
+	if _, busy := b.saves[req.Path]; busy {
+		b.saveMu.Unlock()
+		return nil, "invalid_request"
+	}
+	b.saves[req.Path] = stop
+	b.saveMu.Unlock()
+	defer func() {
+		b.saveMu.Lock()
+		delete(b.saves, req.Path)
+		b.saveMu.Unlock()
+	}()
+
+	select {
+	case b.slots <- struct{}{}:
+		defer func() { <-b.slots }()
+	case <-ctx.Done():
+		return nil, "request_failed"
+	}
+
+	// Never write over anything: the file must be new, and only Visk's user
+	// may read it.
+	file, err := os.OpenFile(req.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, "request_failed"
+	}
+	progress := &progressWriter{w: file, path: req.Path, total: item.attachment.TotalBytes, write: b.write}
+	mime, err := streamer.StreamAttachment(ctx, item.attachment, progress, int64(req.Limit))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(req.Path)
+		if errors.Is(err, provider.ErrAttachmentTooLarge) {
+			return nil, "too_large"
+		}
+		return nil, "request_failed"
+	}
+	return struct {
+		MimeType string `json:"mimeType"`
+		Bytes    int64  `json:"bytes"`
+	}{mime, progress.received}, ""
+}
+
+// progressWriter tells Visk how far a save has come, a few times a second at
+// most, so the player can show it.
+type progressWriter struct {
+	w        io.Writer
+	path     string
+	total    int64
+	received int64
+	reported time.Time
+	write    func(any) error
+}
+
+func (p *progressWriter) Write(chunk []byte) (int, error) {
+	n, err := p.w.Write(chunk)
+	p.received += int64(n)
+	if p.write != nil && p.total > 0 && time.Since(p.reported) >= 250*time.Millisecond {
+		p.reported = time.Now()
+		_ = p.write(progressEvent{"progress", progressData{p.path, p.received, p.total}})
+	}
+	return n, err
 }

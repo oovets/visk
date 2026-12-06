@@ -16,7 +16,7 @@
 </p>
 
 - **One conversation list** with unread markers for iMessage and Telegram.
-- **Two chats in view** with **Ctrl+D**. Reply inline and open photos at full size.
+- **Two chats in view** with **Ctrl+D**. Reply inline, open photos at full size, and play videos and voice messages.
 - **Follows your Omarchy theme**, text size and language. On Hyprland, Visk opens in the lower-right corner.
 
 ## Get started

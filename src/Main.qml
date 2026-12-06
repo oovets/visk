@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Templates as T
+import QtMultimedia
 
 ApplicationWindow {
     id: win
@@ -36,11 +37,13 @@ ApplicationWindow {
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
     readonly property bool popupOpen: help.visible || discardDialog.visible || aliasDialog.visible || connectionDialog.visible
     readonly property bool imageViewerOpen: fullImageWindow.visible
+    readonly property bool mediaPlayerOpen: mediaWindow.visible
     property bool editingConnection: false
     property bool quitting: false
     property bool showTimestamps: false
     property bool showReactions: true
     property bool choosingSplit: false
+    property bool searchOpen: false
     property var drafts: Object.create(null)
     property var replyDrafts: Object.create(null)
     property var failedDrafts: Object.create(null)
@@ -69,12 +72,28 @@ ApplicationWindow {
             composer.forceActiveFocus()
         else if (win.setupVisible)
             serverUrl.forceActiveFocus()
-        else
+        else if (win.searchOpen)
             search.forceActiveFocus()
+        else
+            chatList.forceActiveFocus()
+    }
+
+    function openSearch() {
+        if (win.inChat || win.setupVisible)
+            win.showList()
+        win.searchOpen = true
+        win.focusPage()
+    }
+
+    function closeSearch() {
+        win.searchOpen = false
+        search.clear()
     }
 
     function showChat(id) {
         backend.openChat(id)
+        if (backend.chatId === id)
+            win.closeSearch()
         win.focusPage()
     }
 
@@ -102,6 +121,7 @@ ApplicationWindow {
     }
 
     function cancelSplitChoice() {
+        win.closeSearch()
         win.choosingSplit = false
         win.focusPage()
     }
@@ -115,6 +135,7 @@ ApplicationWindow {
             return
 
         win.closeImageViewer(false)
+        win.closeMediaPlayer(false)
         win.editingConnection = false
         help.close()
         discardDialog.close()
@@ -125,6 +146,7 @@ ApplicationWindow {
     }
 
     function showList() {
+        win.closeSearch()
         win.editingConnection = false
         win.choosingSplit = false
         backend.closeChat()
@@ -132,6 +154,7 @@ ApplicationWindow {
     }
 
     function showSetup() {
+        win.closeSearch()
         serverUrl.text = connection.serverUrl
         password.text = ""
         win.editingConnection = true
@@ -153,8 +176,7 @@ ApplicationWindow {
         const reply = {
             id: message.id,
             sender: message.mine ? qsTr("You") : message.sender || chatTitle,
-            text: (message.text || "").replace(/\s+/g, " ").trim()
-                || (message.images && message.images.length ? qsTr("Image") : qsTr("Attachment"))
+            text: (message.text || "").replace(/\s+/g, " ").trim() || win.attachmentLabel(message)
         }
         if (backend.chatId !== chatId)
             win.showChat(chatId)
@@ -162,6 +184,25 @@ ApplicationWindow {
             win.setReplyDraft(chatId, reply)
             win.focusPage()
         }
+    }
+
+    function attachmentLabel(message) {
+        if (message.images && message.images.length)
+            return qsTr("Image")
+        const file = message.files && message.files.length ? message.files[0] : null
+        if (!file)
+            return qsTr("Attachment")
+        if (file.kind === "video")
+            return qsTr("Video")
+        if (file.kind === "audio")
+            return qsTr("Audio")
+        return file.name || qsTr("File")
+    }
+
+    function formatDuration(ms) {
+        const total = Math.max(0, Math.floor((ms || 0) / 1000))
+        const time = new Date(2000, 0, 1, 0, 0, total)
+        return time.toLocaleTimeString(Qt.locale(translator.language), total >= 3600 ? "h:mm:ss" : "m:ss")
     }
 
     function cancelReply() {
@@ -209,6 +250,9 @@ ApplicationWindow {
         if (win.imageViewerOpen) {
             fullImageWindow.showFullScreen()
             fullImageWindow.requestActivate()
+        } else if (win.mediaPlayerOpen) {
+            mediaWindow.showFullScreen()
+            mediaWindow.requestActivate()
         } else {
             if (win.visibility === Window.Minimized)
                 win.showNormal()
@@ -221,6 +265,7 @@ ApplicationWindow {
     function hideVisk() {
         if (win.imageViewerOpen)
             win.closeImageViewer(false)
+        win.closeMediaPlayer(false)
         win.hide()
     }
 
@@ -245,6 +290,27 @@ ApplicationWindow {
         attachmentImages.closeFull()
     }
 
+    function openMediaPlayer(id) {
+        if (!id || win.imageViewerOpen || win.mediaPlayerOpen)
+            return
+        attachmentMedia.open(id)
+        mediaWindow.started = true
+        mediaWindow.showFullScreen()
+        mediaWindow.requestActivate()
+        win.hide()
+    }
+
+    function closeMediaPlayer(restoreChat) {
+        if (!win.mediaPlayerOpen)
+            return
+        if (restoreChat && !win.quitting) {
+            win.show()
+            win.requestActivate()
+        }
+        mediaWindow.hide()
+        attachmentMedia.close()
+    }
+
     function quitApp() {
         win.quitting = true
         Qt.quit()
@@ -261,6 +327,7 @@ ApplicationWindow {
         aliasDialog.close()
         connectionDialog.close()
         win.closeImageViewer(false)
+        win.closeMediaPlayer(false)
         win.showVisk()
         discardDialog.open()
     }
@@ -363,9 +430,14 @@ ApplicationWindow {
         onActivated: win.toggleSplit()
     }
     Shortcut {
+        sequence: "Ctrl+F"
+        enabled: backend.configured && !win.popupOpen
+        onActivated: win.openSearch()
+    }
+    Shortcut {
         sequence: "Ctrl+K"
         enabled: backend.configured && !win.popupOpen
-        onActivated: win.choosingSplit ? win.focusPage() : win.showList()
+        onActivated: win.openSearch()
     }
     Shortcut {
         sequence: "Ctrl+Shift+R"
@@ -383,7 +455,10 @@ ApplicationWindow {
                 discardDialog.close()
             else if (help.visible)
                 help.close()
-            else if (win.choosingSplit)
+            else if (win.searchOpen) {
+                win.closeSearch()
+                win.focusPage()
+            } else if (win.choosingSplit)
                 win.cancelSplitChoice()
             else if (win.inChat && win.activeReply.id)
                 win.cancelReply()
@@ -405,6 +480,10 @@ ApplicationWindow {
         id: tile
         required property string attachmentId
         required property bool nearViewport
+        // A video tile shows its poster frame, when there is one, and plays.
+        property bool video: false
+        property string fileName: ""
+        property real fileSize: -1
         property bool completed: false
         property url imageSource: ""
         property bool unavailable: false
@@ -416,12 +495,17 @@ ApplicationWindow {
         border.width: activeFocus || tileHover.hovered ? 1 : 0
         border.color: activeFocus ? theme.accent : win.divider
         activeFocusOnTab: shouldLoad
-        Accessible.name: qsTr("View full image")
+        Accessible.name: video ? qsTr("Play video") : qsTr("View full image")
+        Accessible.description: video ? fileName : ""
         Accessible.role: Accessible.Button
         Accessible.onPressAction: tile.openFull()
 
         function openFull() {
-            if (shouldLoad)
+            if (!shouldLoad)
+                return
+            if (video)
+                win.openMediaPlayer(attachmentId)
+            else
                 win.openImageViewer(attachmentId)
         }
 
@@ -465,7 +549,7 @@ ApplicationWindow {
 
         Image {
             id: attachmentPhoto
-            objectName: "inlineMessageImage"
+            objectName: tile.video ? "inlineVideoPoster" : "inlineMessageImage"
             anchors.fill: parent
             anchors.margins: 1
             source: tile.shouldLoad ? tile.imageSource : ""
@@ -476,15 +560,129 @@ ApplicationWindow {
         }
 
         Ink {
+            readonly property bool failedToLoad: tile.unavailable || attachmentPhoto.status === Image.Error
             anchors.fill: parent
             anchors.margins: 8
+            anchors.topMargin: tile.video ? playBadge.y + playBadge.height + 4 : 8
             visible: tile.shouldLoad && attachmentPhoto.status !== Image.Ready
-            text: tile.unavailable || attachmentPhoto.status === Image.Error
-                  ? qsTr("Image unavailable") : qsTr("Loading image…")
+            // Without a poster frame a video still plays, so its tile names
+            // the file instead of reporting a failure.
+            text: tile.video
+                  ? (failedToLoad ? [tile.fileName || qsTr("Video"),
+                                     tile.fileSize >= 0 ? Qt.locale(translator.language).formattedDataSize(tile.fileSize, 1, Locale.DataSizeSIFormat) : ""]
+                                        .filter(part => part !== "").join(" · ")
+                                  : qsTr("Loading preview…"))
+                  : failedToLoad ? qsTr("Image unavailable") : qsTr("Loading image…")
             color: win.quiet
             wrapMode: Text.Wrap
+            elide: Text.ElideMiddle
+            maximumLineCount: 2
             horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+            verticalAlignment: tile.video ? Text.AlignTop : Text.AlignVCenter
+        }
+
+        Rectangle {
+            id: playBadge
+            objectName: "videoPlayBadge"
+            visible: tile.video
+            width: Math.round(Math.min(48, tile.height * 0.34))
+            height: width
+            radius: width / 2
+            anchors.centerIn: parent
+            color: Qt.rgba(0, 0, 0, 0.55)
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.7)
+
+            Text {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: Math.round(parent.width * 0.05)
+                text: "▶"
+                color: "white"
+                font.pixelSize: Math.round(parent.width * 0.42)
+            }
+        }
+    }
+
+    component FileAttachment: Rectangle {
+        id: chip
+        required property var file
+        readonly property bool playable: file.playable === true
+        readonly property string kind: file.kind || "file"
+        readonly property string extension: {
+            const name = file.name || ""
+            const dot = name.lastIndexOf(".")
+            return dot > 0 && name.length - dot <= 5 ? name.slice(dot + 1).toUpperCase() : ""
+        }
+        readonly property string kindLabel: kind === "video" ? qsTr("Video") : kind === "audio" ? qsTr("Audio") : qsTr("File")
+        objectName: "fileAttachment"
+        implicitHeight: Math.max(44, chipText.implicitHeight + 14)
+        color: win.raised
+        radius: Math.min(theme.radius, 6)
+        border.width: activeFocus || (playable && chipHover.hovered) ? 1 : 0
+        border.color: activeFocus ? theme.accent : win.divider
+        activeFocusOnTab: playable
+        Accessible.name: (playable ? (kind === "audio" ? qsTr("Play audio") : qsTr("Play video")) + ": " : "")
+                         + (file.name || kindLabel)
+        Accessible.role: playable ? Accessible.Button : Accessible.StaticText
+        Accessible.onPressAction: chip.activate()
+
+        function activate() {
+            if (playable)
+                win.openMediaPlayer(file.id)
+        }
+
+        TapHandler { enabled: chip.playable; onTapped: chip.activate() }
+        HoverHandler {
+            id: chipHover
+            cursorShape: chip.playable ? Qt.PointingHandCursor : Qt.ArrowCursor
+        }
+        Keys.onReturnPressed: chip.activate()
+        Keys.onEnterPressed: chip.activate()
+        Keys.onSpacePressed: chip.activate()
+
+        Rectangle {
+            id: chipBadge
+            anchors.left: parent.left
+            anchors.leftMargin: 7
+            anchors.verticalCenter: parent.verticalCenter
+            width: 30
+            height: 30
+            radius: chip.playable ? width / 2 : Math.min(theme.radius, 4)
+            color: chip.playable ? theme.accent : win.hovered
+
+            Ink {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: chip.kind === "video" && chip.playable ? 1 : 0
+                text: chip.kind === "video" ? "▶" : chip.kind === "audio" ? "♪" : chip.extension || "•"
+                color: chip.playable ? theme.accentForeground : win.quiet
+                font.pixelSize: chip.kind === "file" && chip.extension.length > 2 ? 9 : 13
+                font.bold: chip.kind === "file"
+            }
+        }
+
+        Column {
+            id: chipText
+            anchors.left: chipBadge.right
+            anchors.right: parent.right
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+
+            Ink {
+                objectName: "fileAttachmentName"
+                width: parent.width
+                text: chip.file.name || chip.kindLabel
+                elide: Text.ElideMiddle
+            }
+
+            Ink {
+                width: parent.width
+                text: [chip.file.size >= 0 ? Qt.locale(translator.language).formattedDataSize(chip.file.size, 1, Locale.DataSizeSIFormat) : "",
+                       chip.kindLabel].filter(part => part !== "").join(" · ")
+                color: win.quiet
+                font.pixelSize: Math.max(10, win.textSize - 2)
+                elide: Text.ElideRight
+            }
         }
     }
 
@@ -653,11 +851,20 @@ ApplicationWindow {
             model: pane.displayedMessages
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+            TapHandler {
+                enabled: win.splitOpen && !pane.active
+                gesturePolicy: TapHandler.DragThreshold
+                onTapped: win.showChat(pane.chatId)
+            }
+
             delegate: Item {
                 id: messageRow
                 required property var modelData
                 readonly property bool outgoing: modelData.mine
                 readonly property var images: modelData.images || []
+                readonly property var files: modelData.files || []
+                readonly property var videos: files.filter(file => file.kind === "video" && file.playable)
+                readonly property var otherFiles: files.filter(file => !(file.kind === "video" && file.playable))
                 readonly property var reactions: modelData.reactions || []
                 readonly property string styledBody: modelData.styledText || ""
                 readonly property var reply: modelData.reply || ({})
@@ -738,7 +945,9 @@ ApplicationWindow {
                         id: messageBubble
                         objectName: "messageBubble"
                         width: Math.min(messageRow.bubbleWidthLimit,
-                                        Math.max(messageRow.images.length ? 248 : 54, bubbleText.implicitWidth + 20))
+                                        Math.max(messageRow.images.length || messageRow.videos.length ? 248
+                                                 : messageRow.files.length ? 220 : 54,
+                                                 bubbleText.implicitWidth + 20))
                         x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
                         implicitHeight: bubbleContent.implicitHeight + 15
                         color: messageRow.outgoing ? win.tint : win.raised
@@ -762,7 +971,11 @@ ApplicationWindow {
                                 text: messageRow.styledBody || messageRow.modelData.text || ""
                                 wrapMode: Text.Wrap
                                 linkColor: theme.accent
-                                onLinkActivated: link => backend.openLink(link)
+                                onLinkActivated: link => {
+                                    if (win.splitOpen && !pane.active)
+                                        win.showChat(pane.chatId)
+                                    backend.openLink(link)
+                                }
                                 HoverHandler {
                                     cursorShape: bubbleText.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
                                 }
@@ -785,6 +998,38 @@ ApplicationWindow {
                                         const end = messageList.contentY + messageList.height + messageList.cacheBuffer
                                         return top + height >= start && top <= end
                                     }
+                                }
+                            }
+
+                            Repeater {
+                                model: messageRow.videos
+                                delegate: InlineAttachment {
+                                    id: videoDelegate
+                                    required property var modelData
+                                    attachmentId: modelData.id
+                                    video: true
+                                    fileName: modelData.name || ""
+                                    fileSize: modelData.size >= 0 ? modelData.size : -1
+                                    width: bubbleContent.width
+                                    nearViewport: {
+                                        if (!messageRow || !messageBody || !messageBubble || !bubbleContent
+                                             || !videoDelegate || !messageList)
+                                            return false
+                                        const top = messageRow.y + messageBody.y + messageBubble.y
+                                                    + bubbleContent.y + videoDelegate.y
+                                        const start = messageList.contentY - messageList.cacheBuffer
+                                        const end = messageList.contentY + messageList.height + messageList.cacheBuffer
+                                        return top + height >= start && top <= end
+                                    }
+                                }
+                            }
+
+                            Repeater {
+                                model: messageRow.otherFiles
+                                delegate: FileAttachment {
+                                    required property var modelData
+                                    file: modelData
+                                    width: bubbleContent.width
                                 }
                             }
                         }
@@ -1084,6 +1329,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         placeholderText: qsTr("Find a conversation")
                         Accessible.name: placeholderText
+                        visible: win.searchOpen
                         enabled: backend.configured
                         onTextChanged: chatList.currentIndex = 0
                         onAccepted: chatList.openSelection()
@@ -1100,6 +1346,7 @@ ApplicationWindow {
                         spacing: 3
                         currentIndex: 0
                         onCountChanged: if (count && currentIndex < 0) currentIndex = 0
+                        activeFocusOnTab: true
                         keyNavigationWraps: true
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -1111,6 +1358,7 @@ ApplicationWindow {
                         }
                         model: visibleChats
                         Keys.onReturnPressed: chatList.openSelection()
+                        Keys.onEnterPressed: chatList.openSelection()
 
                         function openSelection() {
                             const chat = visibleChats[Math.max(0, currentIndex)]
@@ -1337,6 +1585,16 @@ ApplicationWindow {
                                             Qt.callLater(win.restoreFailedDraft)
                                     }
                                 }
+                                Keys.onPressed: function(event) {
+                                    if (inputMethodComposing || selectedText.length
+                                        || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
+                                        return
+                                    const position = composerEdits.substituteEmoticon(textDocument, cursorPosition, event.text)
+                                    if (position >= 0) {
+                                        cursorPosition = position
+                                        event.accepted = true
+                                    }
+                                }
                                 Keys.onReturnPressed: function(event) {
                                     event.accepted = !composer.inputMethodComposing && !(event.modifiers & Qt.ShiftModifier)
                                     if (event.accepted)
@@ -1479,6 +1737,238 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+    }
+
+    Window {
+        id: mediaWindow
+        objectName: "mediaWindow"
+        transientParent: null
+        screen: win.screen
+        flags: Qt.Window | Qt.FramelessWindowHint
+        visible: false
+        title: attachmentMedia.kind === "audio" ? qsTr("Audio") : qsTr("Video")
+        color: theme.background
+        // Qt Multimedia probes the GPU's decoders when the first player is
+        // made, so the player waits for the first video and then stays.
+        property bool started: false
+        readonly property var player: mediaLoader.item
+
+        onClosing: function(event) {
+            if (!win.quitting) {
+                event.accepted = false
+                win.closeMediaPlayer(true)
+            }
+        }
+
+        Shortcut { sequence: "Escape"; onActivated: win.closeMediaPlayer(true) }
+        Shortcut { sequence: "Ctrl+W"; onActivated: win.closeMediaPlayer(true) }
+        Shortcut { sequence: "Ctrl+Q"; onActivated: win.requestQuit() }
+        Shortcut {
+            sequences: ["Space", "K"]
+            enabled: mediaWindow.player !== null
+            onActivated: mediaWindow.player.toggle()
+        }
+        Shortcut {
+            sequence: "Left"
+            enabled: mediaWindow.player !== null
+            onActivated: mediaWindow.player.skip(win.rightToLeft ? 5000 : -5000)
+        }
+        Shortcut {
+            sequence: "Right"
+            enabled: mediaWindow.player !== null
+            onActivated: mediaWindow.player.skip(win.rightToLeft ? -5000 : 5000)
+        }
+        Shortcut {
+            sequence: "M"
+            enabled: mediaWindow.player !== null
+            onActivated: mediaWindow.player.toggleMute()
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: 8
+                spacing: 6
+
+                Ink {
+                    objectName: "mediaTitle"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 6
+                    text: attachmentMedia.name
+                    color: win.quiet
+                    elide: Text.ElideMiddle
+                }
+
+                Action {
+                    text: "×"
+                    description: qsTr("Back to conversation")
+                    iconSize: win.textSize + 8
+                    onClicked: win.closeMediaPlayer(true)
+                }
+            }
+
+            Loader {
+                id: mediaLoader
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                active: mediaWindow.started
+                sourceComponent: mediaPlayerView
+            }
+        }
+
+        Component {
+            id: mediaPlayerView
+
+            Item {
+                id: playerView
+                objectName: "mediaPlayerView"
+                readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
+                readonly property bool broken: player.error !== MediaPlayer.NoError
+                readonly property bool audioOnly: attachmentMedia.kind === "audio" || (player.mediaStatus >= MediaPlayer.LoadedMedia && !player.hasVideo)
+
+                function toggle() {
+                    if (!player.source.toString() || playerView.broken)
+                        return
+                    if (playerView.playing)
+                        player.pause()
+                    else
+                        player.play()
+                }
+
+                function skip(delta) {
+                    if (player.seekable)
+                        player.position = Math.max(0, Math.min(player.duration, player.position + delta))
+                }
+
+                function toggleMute() {
+                    sound.muted = !sound.muted
+                }
+
+                MediaPlayer {
+                    id: player
+                    objectName: "mediaPlayer"
+                    source: mediaWindow.visible ? attachmentMedia.source : ""
+                    audioOutput: AudioOutput { id: sound }
+                    videoOutput: videoFrame
+                    onSourceChanged: {
+                        if (source.toString())
+                            play()
+                    }
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+
+                        VideoOutput {
+                            id: videoFrame
+                            objectName: "mediaVideo"
+                            anchors.fill: parent
+                            visible: !playerView.audioOnly && !playerView.broken
+                            fillMode: VideoOutput.PreserveAspectFit
+                        }
+
+                        TapHandler {
+                            enabled: !playerView.audioOnly
+                            onTapped: playerView.toggle()
+                        }
+
+                        Ink {
+                            anchors.centerIn: parent
+                            visible: playerView.audioOnly && attachmentMedia.source.toString() !== "" && !playerView.broken
+                            text: "♪"
+                            color: theme.accent
+                            font.pixelSize: Math.round(Math.min(parent.width, parent.height) * 0.3)
+                        }
+
+                        Ink {
+                            objectName: "mediaStatus"
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            visible: text !== ""
+                            text: {
+                                if (attachmentMedia.failed && attachmentMedia.tooLarge)
+                                    return qsTr("This file is too large to play here.")
+                                if (attachmentMedia.failed || playerView.broken)
+                                    return attachmentMedia.kind === "audio" ? qsTr("Audio unavailable") : qsTr("Video unavailable")
+                                if (attachmentMedia.loading)
+                                    return attachmentMedia.progress > 0
+                                           ? qsTr("Downloading… %1%").arg(Math.round(attachmentMedia.progress * 100)
+                                                                             .toLocaleString(Qt.locale(translator.language), "f", 0))
+                                           : qsTr("Downloading…")
+                                return ""
+                            }
+                            color: win.quiet
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    RowLayout {
+                        objectName: "mediaControls"
+                        Layout.fillWidth: true
+                        Layout.margins: 8
+                        spacing: 8
+                        enabled: attachmentMedia.source.toString() !== "" && !playerView.broken
+
+                        Action {
+                            objectName: "mediaPlayButton"
+                            text: playerView.playing ? "❚❚" : "▶"
+                            description: playerView.playing ? qsTr("Pause (Space)") : qsTr("Play (Space)")
+                            onClicked: playerView.toggle()
+                        }
+
+                        Ink {
+                            text: win.formatDuration(player.position)
+                            color: win.quiet
+                            font.features: { "tnum": 1 }
+                        }
+
+                        Slider {
+                            id: seekBar
+                            objectName: "mediaSeekBar"
+                            Layout.fillWidth: true
+                            from: 0
+                            to: Math.max(1, player.duration)
+                            enabled: player.seekable
+                            Accessible.name: qsTr("Position")
+                            onMoved: player.position = value
+
+                            // Follows playback, except while it is being dragged.
+                            Binding on value {
+                                value: player.position
+                                when: !seekBar.pressed
+                                restoreMode: Binding.RestoreNone
+                            }
+                        }
+
+                        Ink {
+                            text: win.formatDuration(player.duration)
+                            color: win.quiet
+                            font.features: { "tnum": 1 }
+                        }
+
+                        Action {
+                            objectName: "mediaMuteButton"
+                            text: sound.muted ? qsTr("Unmute") : qsTr("Mute")
+                            description: (sound.muted ? qsTr("Unmute") : qsTr("Mute")) + " (M)"
+                            iconSize: Math.max(10, win.textSize - 1)
+                            onClicked: playerView.toggleMute()
+                        }
+                    }
                 }
             }
         }
@@ -1637,7 +2127,7 @@ ApplicationWindow {
                 model: [
                     { key: "Enter", label: qsTr("Send a message") },
                     { key: "Shift+Enter", label: qsTr("New line") },
-                    { key: "Ctrl+K", label: qsTr("Find a conversation") },
+                    { key: "Ctrl+F", label: qsTr("Find a conversation") },
                     { key: "F2", label: qsTr("Edit contact alias") },
                     { key: "Ctrl+↑ / ↓", label: qsTr("Resize window") },
                     { key: "Ctrl+D", label: qsTr("Split view") },

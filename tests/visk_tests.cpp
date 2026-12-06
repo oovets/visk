@@ -10,6 +10,7 @@
 #include <QImage>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickImageProvider>
@@ -21,13 +22,16 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QUrlQuery>
+#include <QVideoSink>
 #include <QtTest>
 
 #include <utility>
 
 #include "attachmentimages.h"
+#include "attachmentmedia.h"
 #include "backend.h"
 #include "bluebubbles_fixture.h"
+#include "composeredits.h"
 #include "connectionsettings.h"
 #include "messagelinks.h"
 #include "telegram_fixture.h"
@@ -54,6 +58,20 @@ QByteArray samplePng(int width = 64, int height = 40) {
     if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
         return {};
     return bytes;
+}
+
+// A one-second clip with a picture and a sound, made by the ffmpeg Visk uses.
+QByteArray sampleVideo() {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("clip.mp4");
+    QProcess ffmpeg;
+    ffmpeg.start("ffmpeg", {"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10",
+                            "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", "-c:v", "mpeg4",
+                            "-c:a", "aac", "-shortest", "-f", "mp4", path});
+    if (!ffmpeg.waitForFinished(30000) || ffmpeg.exitCode() != 0)
+        return {};
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
 QJsonObject tapback(const QString &id, QJsonValue type, const QString &actor, qint64 time) {
@@ -243,6 +261,9 @@ private slots:
         QQuickStyle::setStyle("Material");
         QVERIFY(m_settingsDirectory.isValid());
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDirectory.path());
+        // Downloaded attachments go under the cache folder, never the user's.
+        QVERIFY(m_cacheDirectory.isValid());
+        qputenv("XDG_CACHE_HOME", m_cacheDirectory.path().toUtf8());
     }
 
     void backendPersistsContactAliasesAndUpdatesChatLabels() {
@@ -344,8 +365,17 @@ private slots:
     void backendMergesTelegramAndBlueBubbles() {
         BlueBubblesFixture server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
+        const auto video = sampleVideo();
+        QVERIFY2(!video.isEmpty(), "ffmpeg could not make the sample clip");
+        QTemporaryDir videoDirectory;
+        QFile videoFile(videoDirectory.filePath("clip.mp4"));
+        QVERIFY(videoFile.open(QIODevice::WriteOnly) && videoFile.write(video) == video.size());
+        videoFile.close();
+        qputenv(TelegramFixture::videoVariable, videoFile.fileName().toUtf8());
+        const auto unsetVideo = qScopeGuard([] { qunsetenv(TelegramFixture::videoVariable); });
 
         Backend backend(nullptr, QCoreApplication::applicationFilePath());
+        AttachmentMedia attachmentMedia(backend);
         QVERIFY(!backend.configured());
         backend.connectTelegram();
         QTRY_VERIFY(backend.telegramConnected());
@@ -369,6 +399,19 @@ private slots:
         QByteArray photo;
         QVERIFY(backend.fetchImage(TelegramFixture::attachmentId, [&](QByteArray bytes) { photo = std::move(bytes); }));
         QTRY_COMPARE(photo, TelegramFixture::photo());
+
+        // Telegram videos play from a file the helper streams to, not through memory.
+        const auto original = messageRow(backend, TelegramFixture::originalId);
+        QCOMPARE(original.value("files").toList().size(), 1);
+        QVERIFY(backend.attachmentInfo(TelegramFixture::videoId).value("playable").toBool());
+        QSignalSpy progress(&attachmentMedia, &AttachmentMedia::progressChanged);
+        attachmentMedia.open(TelegramFixture::videoId);
+        QTRY_VERIFY(!attachmentMedia.source().isEmpty());
+        QVERIFY(!progress.isEmpty());
+        QFile played(attachmentMedia.source().toLocalFile());
+        QVERIFY(played.open(QIODevice::ReadOnly));
+        QCOMPARE(played.readAll(), video);
+        attachmentMedia.close();
 
         QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
         QTRY_COMPARE(backend.chats().size(), 2);
@@ -478,6 +521,108 @@ private slots:
         images.request("at_photo_two");
         QTRY_VERIFY(images.failed("at_photo_two"));
         QVERIFY(images.source("at_photo_two").isEmpty());
+    }
+
+    void backendDescribesAndPlaysMediaAttachments() {
+        const auto video = sampleVideo();
+        QVERIFY2(!video.isEmpty(), "ffmpeg could not make the sample clip");
+        BlueBubblesFixture server;
+        const QString chat = BlueBubblesFixture::chatId;
+        auto media = BlueBubblesFixture::message("media", {});
+        media.insert("attachments", QJsonArray{
+            QJsonObject{{"guid", "at_clip"}, {"mimeType", "video/quicktime"}, {"transferName", "IMG_0001.MOV"},
+                        {"totalBytes", video.size()}},
+            QJsonObject{{"guid", "at_memo"}, {"transferName", "Audio Message.caf"}, {"totalBytes", 1000}},
+            QJsonObject{{"guid", "at_doc"}, {"mimeType", "application/pdf"}, {"transferName", "plan.pdf"},
+                        {"totalBytes", 2048}},
+            QJsonObject{{"guid", "at_link"}, {"transferName", "4F2A.pluginPayloadAttachment"}},
+            QJsonObject{{"guid", "at_huge"}, {"mimeType", "video/mp4"}, {"transferName", "long.mp4"},
+                        {"totalBytes", 900LL * 1024 * 1024}},
+            QJsonObject{{"guid", "at_vector"}, {"mimeType", "image/svg+xml"}, {"transferName", "logo.svg"}},
+        });
+        auto linkOnly = BlueBubblesFixture::message("link-only", {}, 1700000008000LL);
+        linkOnly.insert("attachments", QJsonArray{QJsonObject{{"guid", "at_link_only"}, {"transferName", "1.pluginPayloadAttachment"}}});
+        server.history[chat] = {media, linkOnly};
+        server.chats = {BlueBubblesFixture::conversation(chat, "Test conversation", media)};
+        server.attachmentBodies.insert("at_clip", video);
+        // A playlist dressed up as a voice memo must not reach the player.
+        server.attachmentBodies.insert("at_memo", "#EXTM3U\n#EXTINF:1,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n");
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        auto attachmentMedia = std::make_unique<AttachmentMedia>(backend);
+        AttachmentImages images(backend, attachmentMedia.get());
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(backend.chats().size(), 1);
+        backend.openChat(chat);
+        QTRY_VERIFY(!backend.loading() && backend.messages().size() == 2);
+
+        const auto linkRow = backend.messages().first().toMap();
+        QCOMPARE(linkRow.value("text").toString(), QString("Attachment"));
+        QVERIFY(linkRow.value("files").toList().isEmpty());
+        const auto row = backend.messages().last().toMap();
+        QVERIFY(row.value("text").toString().isEmpty());
+        QVERIFY(row.value("images").toStringList().isEmpty());
+        QStringList ids, kinds;
+        for (const auto &file : row.value("files").toList()) {
+            ids << file.toMap().value("id").toString();
+            kinds << file.toMap().value("kind").toString();
+        }
+        QCOMPARE(ids, (QStringList{"at_clip", "at_memo", "at_doc", "at_huge", "at_vector"}));
+        QCOMPARE(kinds, (QStringList{"video", "audio", "file", "video", "file"}));
+        const auto clip = backend.attachmentInfo("at_clip");
+        QCOMPARE(clip.value("name").toString(), QString("IMG_0001.MOV"));
+        QCOMPARE(clip.value("size").toLongLong(), video.size());
+        QVERIFY(clip.value("playable").toBool());
+        QVERIFY(!backend.attachmentInfo("at_doc").value("playable").toBool());
+        QVERIFY(backend.attachmentInfo("at_link").isEmpty());
+        QVERIFY(backend.attachmentInfo("at_elsewhere").isEmpty());
+
+        // The poster frame comes from the downloaded clip.
+        images.request("at_clip");
+        QTRY_VERIFY(!images.source("at_clip").isEmpty());
+        std::unique_ptr<QQuickImageProvider> provider(images.createProvider());
+        QCOMPARE(provider->requestImage(images.source("at_clip").path().mid(1), nullptr, {}).size(), QSize(320, 240));
+        QCOMPARE(server.attachmentRequests.value("at_clip"), 1);
+        QVERIFY(!server.attachmentQuery.hasQueryItem("width"));
+
+        // Playing it reuses that download, from a private folder under the cache.
+        QSignalSpy changed(attachmentMedia.get(), &AttachmentMedia::changed);
+        attachmentMedia->open("at_clip");
+        QTRY_VERIFY(!attachmentMedia->source().isEmpty());
+        QCOMPARE(attachmentMedia->kind(), QString("video"));
+        QCOMPARE(attachmentMedia->name(), QString("IMG_0001.MOV"));
+        QVERIFY(!attachmentMedia->failed() && !attachmentMedia->loading());
+        QCOMPARE(attachmentMedia->progress(), 1.0);
+        QCOMPARE(server.attachmentRequests.value("at_clip"), 1);
+        const QFileInfo file(attachmentMedia->source().toLocalFile());
+        QVERIFY(file.exists());
+        QVERIFY(file.absoluteFilePath().startsWith(QDir(m_cacheDirectory.path()).absolutePath() + '/'));
+        QCOMPARE(file.size(), video.size());
+        QCOMPARE(QFileInfo(file.absolutePath()).permissions() & (QFile::ReadOther | QFile::ReadGroup), QFile::Permissions());
+        QVERIFY(!changed.isEmpty());
+        attachmentMedia->close();
+        QVERIFY(attachmentMedia->source().isEmpty() && attachmentMedia->id().isEmpty());
+
+        attachmentMedia->open("at_memo");
+        QCOMPARE(attachmentMedia->kind(), QString("audio"));
+        QTRY_VERIFY(attachmentMedia->failed());
+        QVERIFY(attachmentMedia->source().isEmpty());
+        QCOMPARE(server.attachmentRequests.value("at_memo"), 1);
+
+        attachmentMedia->open("at_huge");
+        QVERIFY(attachmentMedia->failed() && attachmentMedia->tooLarge());
+        images.request("at_huge");
+        QTRY_VERIFY(images.failed("at_huge"));
+        QCOMPARE(server.attachmentRequests.value("at_huge"), 0);
+
+        attachmentMedia->open("at_doc");
+        QVERIFY(attachmentMedia->id().isEmpty());
+        QCOMPARE(server.attachmentRequests.value("at_doc"), 0);
+
+        // Nothing downloaded outlives the app.
+        attachmentMedia.reset();
+        QVERIFY(!QFileInfo::exists(file.absolutePath()));
     }
 
     void messageLinksKeepPunctuationAndIgnoreUnsafeSchemes() {
@@ -1341,6 +1486,103 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void windowShowsVideoAndFileAttachments() {
+        const auto video = sampleVideo();
+        QVERIFY2(!video.isEmpty(), "ffmpeg could not make the sample clip");
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        const auto removeTranslator = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        Theme theme(dir.path());
+        Backend backend(nullptr, QCoreApplication::applicationFilePath());
+        AttachmentMedia attachmentMedia(backend);
+        AttachmentImages attachmentImages(backend, &attachmentMedia);
+        ComposerEdits composerEdits;
+        ConnectionSettings connection;
+        BlueBubblesFixture server;
+        auto message = BlueBubblesFixture::message("media", {});
+        message.insert("attachments", QJsonArray{
+            QJsonObject{{"guid", "at_clip"}, {"mimeType", "video/mp4"}, {"transferName", "clip.mp4"},
+                        {"totalBytes", video.size()}},
+            QJsonObject{{"guid", "at_doc"}, {"mimeType", "application/pdf"}, {"transferName", "plan.pdf"},
+                        {"totalBytes", 2048}},
+        });
+        server.history[BlueBubblesFixture::chatId] = {message};
+        server.chats = {BlueBubblesFixture::conversation(BlueBubblesFixture::chatId, "Test conversation", message)};
+        server.attachmentBodies.insert("at_clip", video);
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("attachments", attachmentImages.createProvider());
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("attachmentImages", &attachmentImages);
+        engine.rootContext()->setContextProperty("attachmentMedia", &attachmentMedia);
+        engine.rootContext()->setContextProperty("composerEdits", &composerEdits);
+        engine.rootContext()->setContextProperty("connection", &connection);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(backend.chats().size(), 1);
+        backend.openChat(BlueBubblesFixture::chatId);
+        QTRY_VERIFY(!backend.loading() && backend.messages().size() == 1);
+
+        QTRY_VERIFY(item(window->contentItem(), "inlineVideoPoster", true));
+        auto *poster = item(window->contentItem(), "inlineVideoPoster", true);
+        QTRY_COMPARE(poster->property("status").toInt(), 1);
+        QVERIFY(item(window->contentItem(), "videoPlayBadge", true));
+        QVERIFY(!item(window->contentItem(), "inlineMessageImage", true));
+        auto *fileName = item(window->contentItem(), "fileAttachmentName", true);
+        QVERIFY(fileName);
+        QCOMPARE(fileName->property("text").toString(), QString("plan.pdf"));
+
+        // The player window loads Qt Multimedia only now, with the first video.
+        auto *player = window->findChild<QQuickWindow *>("mediaWindow");
+        QVERIFY(player);
+        QVERIFY(!item(player->contentItem(), "mediaPlayerView"));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          poster->mapToScene(QPointF(poster->width() / 2, poster->height() / 2)).toPoint());
+        QTRY_VERIFY(player->isVisible() && !window->isVisible());
+        QCOMPARE(attachmentMedia.id(), QString("at_clip"));
+        QTRY_VERIFY(!attachmentMedia.source().isEmpty());
+        QTRY_VERIFY(item(player->contentItem(), "mediaPlayerView"));
+        auto *media = player->findChild<QObject *>("mediaPlayer");
+        QVERIFY(media);
+        QTRY_VERIFY(media->property("duration").toLongLong() > 0);
+        QCOMPARE(item(player->contentItem(), "mediaTitle")->property("text").toString(), QString("clip.mp4"));
+        QTRY_COMPARE(media->property("playbackState").toInt(), 1);
+        // Offscreen windows use the software renderer, which draws no video,
+        // so check that decoded frames reach the output instead.
+        auto *videoOutput = item(player->contentItem(), "mediaVideo");
+        QVERIFY(videoOutput && videoOutput->isVisible());
+        auto *sink = videoOutput->property("videoSink").value<QVideoSink *>();
+        QVERIFY(sink);
+        QTRY_VERIFY(sink->videoSize() == QSize(320, 240));
+        QTest::keyClick(player, Qt::Key_Space);
+        QTRY_COMPARE(media->property("playbackState").toInt(), 2);
+
+        QTest::keyClick(player, Qt::Key_Escape);
+        QTRY_VERIFY(!player->isVisible() && window->isVisible());
+        QVERIFY(attachmentMedia.id().isEmpty() && attachmentMedia.source().isEmpty());
+        QTRY_VERIFY(media->property("source").toUrl().isEmpty());
+        QCOMPARE(server.attachmentRequests.value("at_clip"), 1);
+        QCOMPARE(server.attachmentRequests.value("at_doc"), 0);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
@@ -1348,14 +1590,13 @@ private slots:
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend(nullptr, QCoreApplication::applicationFilePath());
-        AttachmentImages attachmentImages(backend);
+        AttachmentMedia attachmentMedia(backend);
+        AttachmentImages attachmentImages(backend, &attachmentMedia);
+        ComposerEdits composerEdits;
         ConnectionSettings connection;
         BlueBubblesFixture server;
         const QString notificationChat = "iMessage;-;notification@example.invalid";
         server.chats.append(BlueBubblesFixture::conversation(notificationChat, "Notification chat"));
-        server.history[notificationChat] = {
-            BlueBubblesFixture::message("second-chat", "A different conversation"),
-        };
         const QString link = "https://example.invalid/page?q=one&next=two";
         auto withPhoto = BlueBubblesFixture::message("initial", link, 1700000008000LL);
         withPhoto.insert("handle", QJsonObject{{"displayName", "Nora"}});
@@ -1363,6 +1604,9 @@ private slots:
         server.history[BlueBubblesFixture::chatId] = {
             withPhoto, tapback("photo-reaction", 2001, "viewer@example.invalid", 1700000009000LL),
         };
+        auto secondMessage = BlueBubblesFixture::message("second-chat", link);
+        secondMessage.insert("attachments", withPhoto.value("attachments"));
+        server.history[notificationChat] = {secondMessage};
         server.attachmentBodies.insert("at_inline", samplePng());
         server.fullAttachmentBodies.insert("at_inline", samplePng(1280, 800));
         QVERIFY(!server.attachmentBodies.value("at_inline").isEmpty());
@@ -1380,6 +1624,8 @@ private slots:
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("attachmentImages", &attachmentImages);
+        engine.rootContext()->setContextProperty("attachmentMedia", &attachmentMedia);
+        engine.rootContext()->setContextProperty("composerEdits", &composerEdits);
         engine.rootContext()->setContextProperty("connection", &connection);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1436,11 +1682,8 @@ private slots:
         const auto neutralFrame = window->property("divider").value<QColor>();
         auto *search = item(window->contentItem(), "chatSearch");
         QVERIFY(search && neutralFrame.isValid());
-        QTRY_VERIFY(search->hasActiveFocus());
-        QCOMPARE(frameColor("chatSearchBackground"), neutralFrame);
-        QVERIFY(search->property("cursorVisible").toBool());
         auto *list = item(window->contentItem(), "chatList");
-        QTRY_VERIFY(list && list->isVisible());
+        QTRY_VERIFY(list && list->isVisible() && list->hasActiveFocus() && !search->isVisible());
         QTRY_VERIFY(list->property("currentItem").value<QQuickItem *>());
         const auto initialSize = window->size();
         const QSize resizeStep(36, 48);
@@ -1451,12 +1694,28 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
         QTRY_COMPARE(window->size(), initialSize);
         QCOMPARE(list->property("currentIndex").toInt(), selectedChat);
-        QVERIFY(search->hasActiveFocus());
+        QVERIFY(list->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_VERIFY(list->property("currentIndex").toInt() != selectedChat);
         QTest::keyClick(window, Qt::Key_Up);
         QTRY_COMPARE(list->property("currentIndex").toInt(), selectedChat);
         QCOMPARE(window->size(), initialSize);
+
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(search->isVisible() && search->hasActiveFocus());
+        QCOMPARE(frameColor("chatSearchBackground"), neutralFrame);
+        QVERIFY(search->property("cursorVisible").toBool());
+        for (const char key : QByteArray("notif"))
+            QTest::keyClick(window, key);
+        QTRY_COMPARE(list->property("count").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!search->isVisible() && list->isVisible() && list->hasActiveFocus());
+        QCOMPARE(search->property("text").toString(), QString());
+        QTRY_COMPARE(list->property("count").toInt(), 2);
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(search->isVisible() && search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!search->isVisible() && list->hasActiveFocus());
 
         auto *row = list->property("currentItem").value<QQuickItem *>();
         QTRY_VERIFY(row->isVisible() && row->width() > 0 && row->height() > 0);
@@ -1466,6 +1725,12 @@ private slots:
         auto *composer = item(window->contentItem(), "composer");
         QVERIFY(composer && composer->isVisible());
         QTRY_VERIFY(composer->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(list->isVisible() && search->isVisible() && search->hasActiveFocus());
+        QVERIFY(backend.chatId().isEmpty());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QTRY_VERIFY(!search->isVisible() && composer->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
         QTRY_COMPARE(window->size(), initialSize + resizeStep);
         QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
@@ -1600,6 +1865,25 @@ private slots:
         QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
         QTRY_VERIFY(!timestampVisible());
 
+        const auto typeInComposer = [window](const QByteArray &keys) {
+            for (const char key : keys)
+                QTest::keyClick(window, key);
+        };
+        typeInComposer(":)");
+        QTRY_COMPARE(composer->property("text").toString(), QStringLiteral("🙂"));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(composer->property("text").toString(), QStringLiteral(":)"));
+        QVERIFY(composer->setProperty("text", QStringLiteral("Hi  there :)")));
+        QCOMPARE(composer->property("text").toString(), QStringLiteral("Hi  there :)"));
+        QVERIFY(composer->setProperty("cursorPosition", 3));
+        typeInComposer(":-)");
+        QTRY_COMPARE(composer->property("text").toString(), QStringLiteral("Hi 🙂 there :)"));
+        QCOMPARE(composer->property("cursorPosition").toInt(), 5);
+        QVERIFY(composer->setProperty("text", QString{}));
+        typeInComposer("https://example.invalid/:) x:D");
+        QCOMPARE(composer->property("text").toString(), QStringLiteral("https://example.invalid/:) x:D"));
+        QVERIFY(composer->setProperty("text", QString{}));
+
         server.failSend = true;
         server.deferSend = true;
         for (const char key : QByteArray("Test"))
@@ -1619,10 +1903,11 @@ private slots:
         server.failSend = false;
         server.deferSend = false;
         QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
-        QTest::keyClick(window, 'x');
+        typeInComposer("<3");
+        QTRY_COMPARE(composer->property("text").toString(), QStringLiteral("Test\n❤️"));
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(server.sends, 2);
-        QCOMPARE(server.sent.value("message").toString(), QString("Test\nx"));
+        QCOMPARE(server.sent.value("message").toString(), QStringLiteral("Test\n❤️"));
         QCOMPARE(server.sent.value("chatGuid").toString(), QString(BlueBubblesFixture::chatId));
         QTRY_COMPARE(composer->property("text").toString(), QString());
 
@@ -1642,14 +1927,22 @@ private slots:
 
         const auto singleChatSize = window->size();
         QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
-        QTRY_VERIFY(list->isVisible() && search->hasActiveFocus());
+        QTRY_VERIFY(list->isVisible() && list->hasActiveFocus() && !search->isVisible());
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(search->isVisible() && search->hasActiveFocus());
+        QCOMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QTest::keyClick(window, 'z');
+        QTRY_COMPARE(list->property("count").toInt(), 0);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(list->isVisible() && list->hasActiveFocus() && !search->isVisible());
+        QTRY_COMPARE(list->property("count").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!list->isVisible() && composer->hasActiveFocus());
         QCOMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
         QCOMPARE(backend.panes().size(), 1);
 
         QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
-        QTRY_VERIFY(list->isVisible() && search->hasActiveFocus());
+        QTRY_VERIFY(list->isVisible() && list->hasActiveFocus() && !search->isVisible());
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.chatId(), notificationChat);
         QTRY_COMPARE(backend.panes().size(), 2);
@@ -1662,6 +1955,44 @@ private slots:
         QTRY_VERIFY(firstList->height() > 0 && secondList->height() > 0);
         QVERIFY(firstList->mapToScene(QPointF(0, firstList->height())).y() <= secondList->mapToScene({}).y());
 
+        const auto firstBody = firstList->mapToScene({firstList->width() - 20, firstList->height() / 2}).toPoint();
+        const auto dragEnd = firstList->mapToScene({firstList->width() - 20, firstList->height() / 4}).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, firstBody);
+        QTest::mouseMove(window, dragEnd);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, dragEnd);
+        QTRY_VERIFY(!firstList->property("moving").toBool());
+        QCOMPARE(backend.chatId(), notificationChat);
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, firstBody);
+        QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QCOMPARE(composer->property("text").toString(), QString("Draft"));
+
+        QTRY_VERIFY(item(secondList, "messageBodyText", true));
+        QVERIFY(QMetaObject::invokeMethod(secondList, "positionViewAtEnd"));
+        const auto *splitLink = item(secondList, "messageBodyText", true);
+        QVERIFY(secondList->contains(secondList->mapFromItem(splitLink, linkPosition)));
+        browser.opened.clear();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, splitLink->mapToScene(linkPosition).toPoint());
+        QTRY_COMPARE(browser.opened, QUrl(link));
+        QTRY_COMPARE(backend.chatId(), notificationChat);
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QCOMPARE(composer->property("text").toString(), QString());
+
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, firstBody);
+        QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QTRY_VERIFY(item(secondList, "inlineMessageImage", true));
+        const auto *splitThumbnail = item(secondList, "inlineMessageImage", true);
+        const auto photoInList = splitThumbnail->mapRectToItem(secondList, QRectF({}, splitThumbnail->size()));
+        const auto visiblePhoto = photoInList.intersected(QRectF({}, secondList->size()));
+        QVERIFY(!visiblePhoto.isEmpty());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          secondList->mapToScene(visiblePhoto.center()).toPoint());
+        QTRY_VERIFY(viewer->isVisible() && !window->isVisible());
+        QTest::keyClick(viewer, Qt::Key_Escape);
+        QTRY_VERIFY(!viewer->isVisible() && window->isVisible());
+        QCOMPARE(backend.chatId(), notificationChat);
+
         auto *firstHeader = item(window->contentItem(), "firstPaneHeader", true);
         QVERIFY(firstHeader);
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
@@ -1670,7 +2001,7 @@ private slots:
         QTRY_VERIFY(composer->hasActiveFocus());
         QCOMPARE(composer->property("text").toString(), QString("Draft"));
 
-        // Leave room for the reply preview while checking the arrow.
+        // Leave room for the tall image row and its reply preview while checking the arrow.
         const auto initialSecondHeight = secondList->height();
         window->resize(singleChatSize + QSize(0, 96));
         QTRY_VERIFY(secondList->height() > initialSecondHeight);
@@ -1714,8 +2045,7 @@ private slots:
         const auto sendsBeforeReply = server.sends;
         server.failSend = true;
         server.deferSend = true;
-        for (const char key : QByteArray("Okay"))
-            QTest::keyClick(window, key);
+        typeInComposer("Okay");
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(server.sends, sendsBeforeReply + 1);
         QCOMPARE(server.sent.value("chatGuid").toString(), notificationChat);
@@ -1774,6 +2104,7 @@ private slots:
     }
 private:
     QTemporaryDir m_settingsDirectory;
+    QTemporaryDir m_cacheDirectory;
 };
 
 int main(int argc, char **argv) {
