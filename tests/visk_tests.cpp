@@ -34,6 +34,7 @@
 #include "composeredits.h"
 #include "connectionsettings.h"
 #include "messagelinks.h"
+#include "smarttext.h"
 #include "telegram_fixture.h"
 #include "theme.h"
 #include "translator.h"
@@ -362,6 +363,157 @@ private slots:
         QTRY_COMPARE(server.pongs, 2);
     }
 
+    void backendDescribesChatsForTheListAndSearch() {
+        BlueBubblesFixture server;
+        const QString group = "iMessage;+;chat-weekend";
+        auto question = BlueBubblesFixture::message("question", "Trail at 7?", 1700000020000LL);
+        question.insert("handle", QJsonObject{{"displayName", "Nora Lind"}});
+        server.chats.append(BlueBubblesFixture::conversation(group, "Weekend crew", question));
+        auto mine = BlueBubblesFixture::message("mine", "Juniper at 10", 1700000010000LL);
+        mine.insert("isFromMe", true);
+        mine.insert("dateRead", 1700000011000LL);
+        server.history[BlueBubblesFixture::chatId] = {
+            BlueBubblesFixture::message("initial", "Hello", 1700000008000LL), mine,
+        };
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_COMPARE(backend.chats().size(), 2);
+        const auto row = chatRow(backend, group);
+        QCOMPARE(row.value("network").toString(), QString("imessage"));
+        QVERIFY(row.value("group").toBool());
+        QCOMPARE(row.value("sender").toString(), QString("Nora"));
+        QVERIFY(row.value("awaitingReply").toBool());
+        QCOMPARE(row.value("time").toDateTime().toMSecsSinceEpoch(), 1700000020000LL);
+        QVERIFY(!chatRow(backend, BlueBubblesFixture::chatId).value("awaitingReply").toBool());
+
+        backend.openChat(BlueBubblesFixture::chatId);
+        QTRY_COMPARE(backend.messages().size(), 2);
+        QCOMPARE(messageRow(backend, "mine").value("readAt").toDateTime().toMSecsSinceEpoch(), 1700000011000LL);
+        QVERIFY(!messageRow(backend, "initial").contains("readAt"));
+
+        const auto hits = backend.searchMessages("juniper");
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.first().toMap().value("chatId").toString(), QString(BlueBubblesFixture::chatId));
+        QCOMPARE(hits.first().toMap().value("text").toString(), QString("Juniper at 10"));
+        QCOMPARE(backend.searchMessages("trail").first().toMap().value("title").toString(), QString("Weekend crew"));
+        QVERIFY(backend.searchMessages("j").isEmpty());
+        QVERIFY(backend.searchMessages("nowhere").isEmpty());
+    }
+
+    void backendShowsContactPhotosForOneToOneChats() {
+        BlueBubblesFixture server;
+        const QString phoneChat = "iMessage;-;+46701234567";
+        const QString group = "iMessage;+;chat-photos";
+        const QString broken = "iMessage;-;broken@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(phoneChat, "Phone"));
+        server.chats.append(BlueBubblesFixture::conversation(group, "Group"));
+        server.chats.append(BlueBubblesFixture::conversation(broken, "Broken"));
+        const auto photo = QString::fromLatin1(samplePng(90, 60).toBase64());
+        server.contacts = {
+            QJsonObject{{"displayName", "Test Person"}, {"avatar", photo},
+                        {"emails", QJsonArray{QJsonObject{{"address", "test@example.invalid"}}}}},
+            // Saved without the country code, as people often are.
+            QJsonObject{{"displayName", "Phone Person"}, {"avatar", photo},
+                        {"phoneNumbers", QJsonArray{QJsonObject{{"address", "070-123 45 67"}}}}},
+            QJsonObject{{"displayName", "Broken Person"}, {"avatar", "not base64!"},
+                        {"emails", QJsonArray{QJsonObject{{"address", "broken@example.invalid"}}}}},
+        };
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        const auto avatar = [&](const QString &id) { return chatRow(backend, id).value("avatar").toString(); };
+        QTRY_VERIFY(avatar(BlueBubblesFixture::chatId).startsWith("image://avatars/"));
+        QTRY_VERIFY(!avatar(phoneChat).isEmpty());
+        QCOMPARE(avatar(phoneChat), avatar(BlueBubblesFixture::chatId)); // the same picture, stored once
+        QVERIFY(avatar(group).isEmpty());
+        QVERIFY(avatar(broken).isEmpty());
+
+        // Names come without photos; photos are asked for by address, as thumbnails.
+        QVERIFY(server.contactQueries.size() >= 2);
+        QVERIFY(!server.contactQueries.first().contains("extraProperties"));
+        const auto photoQuery = server.contactQueries.at(1);
+        QCOMPARE(photoQuery.value("extraProperties").toArray(), QJsonArray{"contactThumbnailImage"});
+        const auto asked = photoQuery.value("addresses").toArray();
+        QVERIFY(asked.contains("test@example.invalid"));
+        QVERIFY(asked.contains("+46701234567"));
+        QVERIFY(!asked.contains(group));
+
+        std::unique_ptr<QQuickImageProvider> provider(backend.createAvatarProvider());
+        QSize size;
+        const QImage image = provider->requestImage(avatar(phoneChat).section('/', -1), &size, {});
+        QCOMPARE(size, QSize(128, 128));
+        QCOMPARE(qAlpha(image.pixel(0, 0)), 0);
+        QCOMPARE(QColor(image.pixel(64, 64)), QColor("#795dd7"));
+
+        const auto queries = server.contactQueries.size();
+        QTest::qWait(200);
+        QCOMPARE(server.contactQueries.size(), queries); // each address once until a refresh
+        backend.refresh();
+        QTRY_VERIFY(server.contactQueries.size() >= queries + 2);
+    }
+
+    void backendLetsAQuestionGoUnanswered() {
+        BlueBubblesFixture server;
+        const QString chat = "iMessage;-;question@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(
+            chat, "Question", BlueBubblesFixture::message("q1", "Coffee later?", 1700000020000LL)));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        {
+            Backend backend;
+            QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+            const auto waiting = [&] { return chatRow(backend, chat).value("awaitingReply").toBool(); };
+            QTRY_VERIFY(waiting());
+            backend.dismissReply(chat);
+            QVERIFY(!waiting());
+            backend.dismissReply("iMessage;-;nobody@example.invalid"); // unknown chats are ignored
+        }
+
+        // Kept between runs, for that message only.
+        Backend again;
+        again.setWindowActive(true);
+        QVERIFY(again.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(again.live() && !chatRow(again, chat).isEmpty() && server.canPublish());
+        QVERIFY(!chatRow(again, chat).value("awaitingReply").toBool());
+        auto newer = BlueBubblesFixture::message("q2", "Or tomorrow?", QDateTime::currentMSecsSinceEpoch());
+        newer.insert("chatGuid", chat);
+        server.publish(newer);
+        QTRY_VERIFY(chatRow(again, chat).value("awaitingReply").toBool());
+    }
+
+    void backendRemembersWhetherToShowAvatars() {
+        Backend first;
+        QVERIFY(first.showAvatars());
+        QSignalSpy changed(&first, &Backend::showAvatarsChanged);
+        first.setShowAvatars(false);
+        first.setShowAvatars(false);
+        QCOMPARE(changed.size(), 1);
+        QVERIFY(!Backend().showAvatars());
+        first.setShowAvatars(true);
+        QVERIFY(Backend().showAvatars());
+    }
+
+    void backendMarksEveryChatRead() {
+        BlueBubblesFixture server;
+        const QString other = "iMessage;-;unread@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(other, "Other"));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        backend.setWindowActive(true);
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && backend.chats().size() == 2);
+        auto entry = BlueBubblesFixture::message("unread", "New message", QDateTime::currentMSecsSinceEpoch());
+        entry.insert("chatGuid", other);
+        server.publish(entry);
+        QTRY_VERIFY(chatRow(backend, other).value("unread").toBool());
+        backend.markAllRead();
+        QVERIFY(!chatRow(backend, other).value("unread").toBool());
+    }
+
     void backendMergesTelegramAndBlueBubbles() {
         BlueBubblesFixture server;
         QVERIFY(server.listen(QHostAddress::LocalHost));
@@ -386,6 +538,14 @@ private slots:
         const QString imessage = BlueBubblesFixture::chatId;
         QCOMPARE(chatRow(backend, telegram).value("title").toString(), QString("Astrid"));
         QVERIFY(chatRow(backend, telegram).value("service").toString().isEmpty());
+        // The helper names the chat's profile photo; Visk asks for it once and shows it.
+        QTRY_VERIFY(chatRow(backend, telegram).value("avatar").toString().startsWith("image://avatars/"));
+        {
+            std::unique_ptr<QQuickImageProvider> avatars(backend.createAvatarProvider());
+            QSize size;
+            avatars->requestImage(chatRow(backend, telegram).value("avatar").toString().section('/', -1), &size, {});
+            QCOMPARE(size, QSize(128, 128));
+        }
 
         backend.openChat(telegram);
         QTRY_COMPARE(backend.messages().size(), 2);
@@ -638,6 +798,48 @@ private slots:
         QVERIFY(text.contains("<br"));
         QVERIFY(text.contains("href=\"https://www.example.invalid\"")
                 || text.contains("href=\"https://www.example.invalid/\""));
+    }
+
+    void smartTextFindsTimesAndOffersReplies() {
+        QTemporaryDir dir;
+        SmartText smart(nullptr, dir.path() + "/events", false);
+        // Friday 4 December 2026, 18:10 local time.
+        const QDateTime sent(QDate(2026, 12, 4), QTime(18, 10), QTimeZone::LocalTime);
+        const auto when = [&](const QString &text, const QDateTime &now) {
+            return smart.findTime(text, sent, now).value("when").toDateTime();
+        };
+        QCOMPARE(when("Ses vi på Juniper kl. 10 imorgon?", sent),
+                 QDateTime(QDate(2026, 12, 5), QTime(10, 0), QTimeZone::LocalTime));
+        QCOMPARE(when("See you Saturday at 5", sent),
+                 QDateTime(QDate(2026, 12, 5), QTime(17, 0), QTimeZone::LocalTime));
+        QCOMPARE(when("Middag i kväll kl 7?", sent),
+                 QDateTime(QDate(2026, 12, 4), QTime(19, 0), QTimeZone::LocalTime));
+        QCOMPARE(when("Vi ses på lørdag kl. 9.30", sent),
+                 QDateTime(QDate(2026, 12, 5), QTime(9, 30), QTimeZone::LocalTime));
+        // A bare time already past when it was sent is the next day's.
+        QCOMPARE(when("Training 07:45", sent), QDateTime(QDate(2026, 12, 5), QTime(7, 45), QTimeZone::LocalTime));
+        QCOMPARE(when("Friday 8pm", sent), QDateTime(QDate(2026, 12, 4), QTime(20, 0), QTimeZone::LocalTime));
+        // Past times, prices and nonsense hours are not offered.
+        QVERIFY(!when("kl. 10 imorgon", sent.addDays(2)).isValid());
+        QVERIFY(!when("It costs 10.30", sent).isValid());
+        QVERIFY(!when("kl. 27", sent).isValid());
+        QVERIFY(!when("13pm", sent).isValid());
+
+        QCOMPARE(smart.findTime("Juniper kl. 10 imorgon?", sent, sent).value("phrase").toString(), "kl. 10 imorgon");
+
+        const QDateTime start(QDate(2026, 12, 5), QTime(10, 0), QTimeZone::LocalTime);
+        QVERIFY(smart.addToCalendar("Maya, Chen; coffee", start, "Line one\nLine two"));
+        QFile event(smart.lastEventFile());
+        QVERIFY(event.open(QIODevice::ReadOnly));
+        const QString ics = QString::fromUtf8(event.readAll());
+        QVERIFY(ics.startsWith("BEGIN:VCALENDAR\r\n"));
+        QVERIFY(ics.contains("SUMMARY:Maya\\, Chen\\; coffee\r\n"));
+        QVERIFY(ics.contains("DESCRIPTION:Line one\\nLine two\r\n"));
+        QVERIFY(ics.contains("DTSTART:" + start.toUTC().toString("yyyyMMdd'T'HHmmss'Z'")));
+        QVERIFY(ics.contains("DTEND:" + start.addSecs(3600).toUTC().toString("yyyyMMdd'T'HHmmss'Z'")));
+
+        QCOMPARE(smart.quickReplies("Coffee before the market?").size(), 3);
+        QVERIFY(smart.quickReplies("See you there.").isEmpty());
     }
 
     void backendFoldsTapbacksAcrossHistoryAndLiveEvents() {
@@ -1499,6 +1701,7 @@ private slots:
         AttachmentImages attachmentImages(backend, &attachmentMedia);
         ComposerEdits composerEdits;
         ConnectionSettings connection;
+        SmartText smartText(nullptr, dir.path() + "/events", false);
         BlueBubblesFixture server;
         auto message = BlueBubblesFixture::message("media", {});
         message.insert("attachments", QJsonArray{
@@ -1526,6 +1729,7 @@ private slots:
         engine.rootContext()->setContextProperty("attachmentMedia", &attachmentMedia);
         engine.rootContext()->setContextProperty("composerEdits", &composerEdits);
         engine.rootContext()->setContextProperty("connection", &connection);
+        engine.rootContext()->setContextProperty("smartText", &smartText);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1594,6 +1798,7 @@ private slots:
         AttachmentImages attachmentImages(backend, &attachmentMedia);
         ComposerEdits composerEdits;
         ConnectionSettings connection;
+        SmartText smartText(nullptr, dir.path() + "/events", false);
         BlueBubblesFixture server;
         const QString notificationChat = "iMessage;-;notification@example.invalid";
         server.chats.append(BlueBubblesFixture::conversation(notificationChat, "Notification chat"));
@@ -1611,10 +1816,14 @@ private slots:
         server.fullAttachmentBodies.insert("at_inline", samplePng(1280, 800));
         QVERIFY(!server.attachmentBodies.value("at_inline").isEmpty());
         QVERIFY(!server.fullAttachmentBodies.value("at_inline").isEmpty());
+        server.contacts = {QJsonObject{{"displayName", "Test Person"},
+                                       {"avatar", QString::fromLatin1(samplePng(48, 48).toBase64())},
+                                       {"emails", QJsonArray{QJsonObject{{"address", "test@example.invalid"}}}}}};
         QVERIFY(server.listen(QHostAddress::LocalHost));
 
         QQmlApplicationEngine engine;
         engine.addImageProvider("attachments", attachmentImages.createProvider());
+        engine.addImageProvider("avatars", backend.createAvatarProvider());
         QStringList warnings;
         connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
             for (const auto &error : errors)
@@ -1627,6 +1836,7 @@ private slots:
         engine.rootContext()->setContextProperty("attachmentMedia", &attachmentMedia);
         engine.rootContext()->setContextProperty("composerEdits", &composerEdits);
         engine.rootContext()->setContextProperty("connection", &connection);
+        engine.rootContext()->setContextProperty("smartText", &smartText);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1712,10 +1922,14 @@ private slots:
         QTRY_VERIFY(!search->isVisible() && list->isVisible() && list->hasActiveFocus());
         QCOMPARE(search->property("text").toString(), QString());
         QTRY_COMPARE(list->property("count").toInt(), 2);
+        // Ctrl+K opens the search-and-commands palette rather than the field.
+        auto *listPalette = window->findChild<QObject *>("palette");
+        QVERIFY(listPalette);
         QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
-        QTRY_VERIFY(search->isVisible() && search->hasActiveFocus());
+        QTRY_VERIFY(listPalette->property("opened").toBool());
+        QVERIFY(!search->isVisible());
         QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!search->isVisible() && list->hasActiveFocus());
+        QTRY_VERIFY(!listPalette->property("visible").toBool() && list->hasActiveFocus());
 
         auto *row = list->property("currentItem").value<QQuickItem *>();
         QTRY_VERIFY(row->isVisible() && row->width() > 0 && row->height() > 0);
@@ -2096,8 +2310,55 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        // Ctrl+K finds a conversation by name and opens it; Esc closes it unused.
+        auto *palette = window->findChild<QObject *>("palette");
+        QVERIFY(palette);
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        QTRY_VERIFY(item(window->contentItem(), "paletteField", true));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!palette->property("visible").toBool());
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        for (const char key : QByteArray("notification"))
+            QTest::keyClick(window, key);
+        QTRY_VERIFY(!palette->property("results").toList().isEmpty());
+        QCOMPARE(palette->property("results").toList().first().toMap().value("kind").toString(), QString("chat"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.chatId(), notificationChat);
+        QTRY_VERIFY(!palette->property("visible").toBool());
+
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(backend.chatId().isEmpty());
+        QTRY_VERIFY(item(window->contentItem(), "chatFilter_all"));
+        // Ctrl+Shift+A hides the avatars and shows them again.
+        const auto avatarShown = [&] {
+            const auto *avatar = item(window->contentItem(), "chatRowAvatar", true);
+            return avatar && avatar->isVisible();
+        };
+        QTRY_VERIFY(avatarShown());
+        // The contact's photo replaces the initials once it loads.
+        QTRY_VERIFY(item(window->contentItem(), "avatarPhoto", true));
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(!avatarShown());
+        QVERIFY(!backend.showAvatars());
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(avatarShown());
+        QTRY_VERIFY(list->hasActiveFocus() && !search->isVisible());
+
+        // A question goes under "Needs a reply"; Delete on the list takes it out.
+        QTRY_VERIFY(server.canPublish());
+        auto question = BlueBubblesFixture::message("question", "Lunch?", QDateTime::currentMSecsSinceEpoch());
+        question.insert("chatGuid", notificationChat);
+        server.publish(question);
+        QTRY_VERIFY(chatRow(backend, notificationChat).value("awaitingReply").toBool());
+        list->setProperty("currentIndex", 0);
+        QTRY_VERIFY(item(window->contentItem(), "dismissReplyButton", true));
+        QTest::keyClick(window, Qt::Key_Delete);
+        QTRY_VERIFY(!chatRow(backend, notificationChat).value("awaitingReply").toBool());
+        QTRY_VERIFY(!item(window->contentItem(), "dismissReplyButton", true));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

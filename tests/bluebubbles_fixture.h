@@ -70,6 +70,7 @@ public:
     void dropLiveSocket() { m_webSocket->abort(); }
     QJsonArray chats{conversation(chatId, "Test conversation", message("initial", "Hello", 1700000008000LL))};
     QJsonArray contacts;
+    QList<QJsonObject> contactQueries;
     QHash<QString, QJsonArray> history{{chatId, {message("initial", "Hello", 1700000008000LL)}}};
     QHash<QString, int> historyRequests;
     QHash<QString, QJsonObject> lookupMessages;
@@ -254,7 +255,18 @@ private:
             if (!deferSend)
                 completeSend();
         } else if (path == "/api/v1/contact/query" && method == "POST") {
-            answerJson(socket, QJsonObject{{"data", contacts}});
+            // Like the server, avatars only come when extraProperties asks for them.
+            const auto request = QJsonDocument::fromJson(body).object();
+            contactQueries.append(request);
+            const bool avatars = request.value("extraProperties").toArray().contains("contactThumbnailImage");
+            QJsonArray answered;
+            for (const auto &value : contacts) {
+                auto contact = value.toObject();
+                if (!avatars)
+                    contact.remove("avatar");
+                answered.append(contact);
+            }
+            answerJson(socket, QJsonObject{{"data", answered}});
         } else if (path == "/api/v1/ping") {
             answer(socket, R"({"status":200,"data":"pong"})");
         } else {

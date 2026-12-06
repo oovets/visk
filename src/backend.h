@@ -14,8 +14,11 @@
 #include <QVariantList>
 
 #include <functional>
+#include <memory>
 
 class QNetworkReply;
+class QQuickImageProvider;
+struct AvatarCache;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -34,6 +37,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool telegramConnecting READ telegramConnecting NOTIFY telegramChanged)
     Q_PROPERTY(QString telegramError READ telegramError NOTIFY telegramChanged)
     Q_PROPERTY(bool live READ live NOTIFY liveChanged)
+    // Whether conversations show avatars; kept between runs.
+    Q_PROPERTY(bool showAvatars READ showAvatars WRITE setShowAvatars NOTIFY showAvatarsChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr, const QString &telegramProgram = {});
@@ -55,6 +60,8 @@ public:
     bool telegramConnecting() const { return m_telegramConnecting; }
     QString telegramError() const;
     bool live() const;
+    bool showAvatars() const { return m_showAvatars; }
+    void setShowAvatars(bool show);
 
     void setWindowActive(bool active);
     void restoreTelegram();
@@ -80,6 +87,13 @@ public:
     Q_INVOKABLE bool send(const QString &text, const QString &replyTo = {});
     Q_INVOKABLE bool openLink(const QString &url) const;
     Q_INVOKABLE void retranslate();
+    Q_INVOKABLE void markAllRead();
+    // Takes a chat out of "Needs a reply" until a newer message arrives; kept between runs.
+    Q_INVOKABLE void dismissReply(const QString &chatId);
+    // Messages Visk holds (open chats and each chat's latest) that contain term, newest first.
+    Q_INVOKABLE QVariantList searchMessages(const QString &term, int limit = 12) const;
+    // Serves contact photos as image://avatars/<id>; the engine owns what it returns.
+    QQuickImageProvider *createAvatarProvider() const;
 
 signals:
     void chatsChanged();
@@ -92,6 +106,7 @@ signals:
     void configuredChanged();
     void telegramChanged();
     void liveChanged();
+    void showAvatarsChanged();
     void sendFailed(const QString &chatId, const QString &text, const QVariantMap &reply);
     void incomingNotification(const QString &chatId, const QString &title, const QString &body);
 
@@ -147,6 +162,11 @@ private:
     void loadChats();
     void mergeChats(const QJsonArray &rows, bool telegram, quint64 revision);
     void loadContacts();
+    void loadContactAvatars();
+    void loadTelegramPhotos();
+    QString storeAvatar(const QByteArray &bytes);
+    void resetAvatars();
+    QString chatAvatar(const Chat &chat) const;
     void addPane(const QString &id, qsizetype slot);
     void activatePane(const QString &id);
     void loadOpenedMessages(bool reportErrors);
@@ -219,6 +239,15 @@ private:
     QList<Outgoing> m_acceptedOutgoing;
     QHash<QString, std::function<void(qint64, qint64)>> m_telegramSaveProgress;
     QHash<QString, QString> m_contacts;
+    const std::shared_ptr<AvatarCache> m_avatarCache;
+    QHash<QString, QString> m_avatars; // address key -> image id
+    QVariantMap m_dismissedReplies;    // chat id -> the message it was dismissed at
+    QSet<QString> m_avatarRequested;   // address keys already asked for
+    QHash<QString, QString> m_telegramPhotos; // "<chat id>@<photo id>" -> image id
+    QSet<QString> m_telegramPhotoAsked;       // the same keys, asked for once
+    bool m_loadingTelegramPhoto = false;
+    quint64 m_avatarGeneration = 0;
+    bool m_loadingAvatars = false;
     QVariantMap m_contactAliases;
     QVariantMap m_telegramAliases;
     QHash<QString, Error> m_sendErrors;
@@ -237,6 +266,7 @@ private:
     bool m_conversationsVisible = true;
     bool m_feedOpened = false;
     bool m_live = false;
+    bool m_showAvatars = true;
     bool m_telegramAuthorized = false;
     bool m_telegramConnected = false;
     bool m_telegramConnecting = false;

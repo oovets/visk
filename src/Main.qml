@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Shapes
 import QtQuick.Templates as T
 import QtMultimedia
 
@@ -35,9 +36,19 @@ ApplicationWindow {
     readonly property bool splitOpen: panes.length > 1
     readonly property bool inChat: backend.chatId !== "" && !setupVisible && !choosingSplit
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
-    readonly property bool popupOpen: help.visible || discardDialog.visible || aliasDialog.visible || connectionDialog.visible
+    readonly property bool popupOpen: help.visible || discardDialog.visible || aliasDialog.visible
+                                      || connectionDialog.visible || palette.visible
     readonly property bool imageViewerOpen: fullImageWindow.visible
     readonly property bool mediaPlayerOpen: mediaWindow.visible
+    readonly property bool rounded: theme.radius > 0
+    readonly property int unreadCount: backend.chats.filter(chat => chat.unread).length
+    readonly property bool bothNetworks: backend.chats.some(chat => chat.network === "telegram")
+                                         && backend.chats.some(chat => chat.network !== "telegram")
+    // Refreshed each half minute, for "Yesterday" labels and times still to come.
+    property date now: new Date()
+    property string chatFilter: "all"
+    property bool catchingUp: false
+    property var addedEvents: Object.create(null)
     property bool editingConnection: false
     property bool quitting: false
     property bool showTimestamps: false
@@ -58,6 +69,88 @@ ApplicationWindow {
                        base.b * (1 - opacity) + color.b * opacity, 1)
     }
 
+    // One or two letters for a conversation's avatar; a number or symbol gets "#".
+    function initials(title) {
+        const words = (title || "").trim().split(/\s+/).filter(word => word.length > 0)
+        if (!words.length || /^[\d+(]/.test(words[0]))
+            return "#"
+        const first = word => String.fromCodePoint(word.codePointAt(0))
+        return (words.length > 1 ? first(words[0]) + first(words[1]) : first(words[0])).toLocaleUpperCase()
+    }
+
+    // A steady theme color per conversation, so a face is easy to find again.
+    function avatarColor(key) {
+        const names = ["blue", "green", "magenta", "cyan", "yellow", "orange", "red"]
+        let hash = 0
+        for (let i = 0; i < (key || "").length; ++i)
+            hash = (hash * 31 + key.charCodeAt(i)) >>> 0
+        return theme.colors[names[hash % names.length]] || theme.accent
+    }
+
+    function daysAgo(time) {
+        const today = new Date(win.now)
+        today.setHours(0, 0, 0, 0)
+        const day = new Date(time)
+        day.setHours(0, 0, 0, 0)
+        return Math.round((today - day) / 86400000)
+    }
+
+    function validTime(time) {
+        return Boolean(time) && !isNaN(time.getTime())
+    }
+
+    // 18:10, Yesterday, Tue or a date, for the conversation list.
+    function shortTime(time) {
+        if (!win.validTime(time))
+            return ""
+        const locale = Qt.locale(translator.language)
+        const days = win.daysAgo(time)
+        if (days <= 0)
+            return time.toLocaleTimeString(locale, Locale.ShortFormat)
+        if (days === 1)
+            return qsTr("Yesterday")
+        if (days < 7)
+            return locale.dayName(time.getDay(), Locale.ShortFormat)
+        return time.toLocaleDateString(locale, Locale.ShortFormat)
+    }
+
+    // "Today 18:08" and the like, between messages far apart in time.
+    function separatorTime(time) {
+        if (!win.validTime(time))
+            return ""
+        const locale = Qt.locale(translator.language)
+        const clock = time.toLocaleTimeString(locale, Locale.ShortFormat)
+        const days = win.daysAgo(time)
+        if (days <= 0)
+            return qsTr("Today %1").arg(clock)
+        if (days === 1)
+            return qsTr("Yesterday %1").arg(clock)
+        if (days < 7)
+            return locale.dayName(time.getDay(), Locale.LongFormat) + " " + clock
+        return time.toLocaleDateString(locale, Locale.ShortFormat) + " " + clock
+    }
+
+    function eventTime(time) {
+        return time.toLocaleString(Qt.locale(translator.language), "ddd HH:mm")
+    }
+
+    function addToCalendar(key, title, when, note) {
+        if (!smartText.addToCalendar(title, when, note))
+            return
+        const next = Object.assign(Object.create(null), win.addedEvents)
+        next[key] = true
+        win.addedEvents = next
+    }
+
+    function previewLine(chat) {
+        const text = (chat.preview || "").replace(/\s+/g, " ")
+        return chat.sender && text ? qsTr("%1: %2").arg(chat.sender).arg(text) : text
+    }
+
+    function networkName(chat) {
+        return chat.service || (chat.network === "telegram" ? qsTr("Telegram") : qsTr("iMessage"))
+    }
+
     function resizeWindow(step) {
         const maxWidth = Math.max(win.minimumWidth, win.screen.width - 32)
         const maxHeight = Math.max(win.minimumHeight, win.screen.height - 32)
@@ -72,6 +165,8 @@ ApplicationWindow {
             composer.forceActiveFocus()
         else if (win.setupVisible)
             serverUrl.forceActiveFocus()
+        else if (win.catchingUp)
+            catchUpList.forceActiveFocus()
         else if (win.searchOpen)
             search.forceActiveFocus()
         else
@@ -91,9 +186,19 @@ ApplicationWindow {
     }
 
     function showChat(id) {
+        win.catchingUp = false
         backend.openChat(id)
         if (backend.chatId === id)
             win.closeSearch()
+        win.focusPage()
+    }
+
+    function showCatchUp() {
+        win.editingConnection = false
+        win.choosingSplit = false
+        win.closeSearch()
+        backend.closeChat()
+        win.catchingUp = true
         win.focusPage()
     }
 
@@ -149,6 +254,7 @@ ApplicationWindow {
         win.closeSearch()
         win.editingConnection = false
         win.choosingSplit = false
+        win.catchingUp = false
         backend.closeChat()
         win.focusPage()
     }
@@ -422,6 +528,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.hide() }
     Shortcut { sequence: "Ctrl+T"; enabled: !win.popupOpen; onActivated: win.showTimestamps = !win.showTimestamps }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.popupOpen; onActivated: win.showReactions = !win.showReactions }
+    Shortcut {
+        sequence: "Ctrl+Shift+A"
+        enabled: !win.popupOpen
+        onActivated: backend.showAvatars = !backend.showAvatars
+    }
     Shortcut { sequence: "Ctrl+Up"; enabled: !win.popupOpen; onActivated: win.resizeWindow(1) }
     Shortcut { sequence: "Ctrl+Down"; enabled: !win.popupOpen; onActivated: win.resizeWindow(-1) }
     Shortcut {
@@ -436,8 +547,16 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: backend.configured && !win.popupOpen
-        onActivated: win.openSearch()
+        enabled: backend.configured && !win.setupVisible && !aliasDialog.visible
+                 && !connectionDialog.visible && !discardDialog.visible
+        onActivated: palette.visible ? palette.close() : palette.show()
+    }
+    Timer {
+        interval: 30000
+        running: win.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: win.now = new Date()
     }
     Shortcut {
         sequence: "Ctrl+Shift+R"
@@ -447,7 +566,9 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (connectionDialog.visible)
+            if (palette.visible)
+                palette.close()
+            else if (connectionDialog.visible)
                 connectionDialog.close()
             else if (aliasDialog.visible)
                 aliasDialog.close()
@@ -462,7 +583,7 @@ ApplicationWindow {
                 win.cancelSplitChoice()
             else if (win.inChat && win.activeReply.id)
                 win.cancelReply()
-            else if (win.inChat || (win.editingConnection && backend.configured))
+            else if (win.inChat || win.catchingUp || (win.editingConnection && backend.configured))
                 win.showList()
             else
                 win.hide()
@@ -711,8 +832,10 @@ ApplicationWindow {
         ToolTip.text: description
         ToolTip.delay: 750
 
+        property bool round: false
+
         background: Rectangle {
-            radius: Math.min(theme.radius, 8)
+            radius: action.round && win.rounded ? height / 2 : Math.min(theme.radius, 8)
             color: action.filled && action.enabled ? theme.accent
                    : action.hovered || action.activeFocus ? win.hovered
                    : action.filled ? win.raised : "transparent"
@@ -762,6 +885,126 @@ ApplicationWindow {
         }
     }
 
+    // A speech bubble for iMessage and SMS, a paper plane for Telegram.
+    component NetworkIcon: Item {
+        id: networkIcon
+        property string network
+        property color color: win.quiet
+
+        Shape {
+            width: 24
+            height: 24
+            scale: networkIcon.width / 24
+            transformOrigin: Item.TopLeft
+            preferredRendererType: Shape.CurveRenderer
+
+            ShapePath {
+                strokeColor: networkIcon.color
+                strokeWidth: 2.6
+                fillColor: "transparent"
+                joinStyle: ShapePath.RoundJoin
+                capStyle: ShapePath.RoundCap
+                PathSvg {
+                    path: networkIcon.network === "telegram"
+                          ? "M22 3 2 11l7 2 2 7 4-5 5 4z"
+                          : "M12 4c5 0 9 3.1 9 7s-4 7-9 7c-1 0-2-.1-2.9-.4L4 20l1.3-3.9C3.9 14.8 3 13 3 11c0-3.9 4-7 9-7z"
+                }
+            }
+        }
+    }
+
+    component Avatar: Rectangle {
+        id: avatar
+        property string title
+        property string key
+        property string network
+        // A contact photo, already round; the initials show until it loads.
+        property string source
+        property int size: 34
+        readonly property color hue: win.avatarColor(key)
+        readonly property bool hasPhoto: photo.status === Image.Ready
+        implicitWidth: size
+        implicitHeight: size
+        radius: size / 2
+        color: hasPhoto ? "transparent" : win.blend(hue, theme.light ? 0.16 : 0.2)
+        Accessible.ignored: true
+
+        Ink {
+            visible: !avatar.hasPhoto
+            anchors.centerIn: parent
+            text: win.initials(avatar.title)
+            color: avatar.hue
+            font.pixelSize: Math.max(10, Math.round(avatar.size * 0.36))
+            font.weight: Font.DemiBold
+        }
+
+        Image {
+            id: photo
+            objectName: "avatarPhoto"
+            anchors.fill: parent
+            source: avatar.source
+            sourceSize.width: Math.ceil(avatar.size * Screen.devicePixelRatio)
+            sourceSize.height: Math.ceil(avatar.size * Screen.devicePixelRatio)
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+            smooth: true
+            visible: avatar.hasPhoto
+        }
+
+        Rectangle {
+            visible: avatar.network !== ""
+            width: Math.max(13, Math.round(avatar.size * 0.46))
+            height: width
+            radius: width / 2
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: -3
+            anchors.bottomMargin: -3
+            color: theme.background
+
+            NetworkIcon {
+                anchors.centerIn: parent
+                width: parent.width - 5
+                height: width
+                network: avatar.network
+            }
+        }
+    }
+
+    // A small rounded button: filters, suggested replies, calendar offers.
+    component Chip: AbstractButton {
+        id: chip
+        property bool selected: false
+        property bool accented: false
+        implicitHeight: Math.max(26, win.textSize + 12)
+        implicitWidth: chipLabel.implicitWidth + 22
+        hoverEnabled: true
+        focusPolicy: Qt.TabFocus
+        Accessible.name: text
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+
+        background: Rectangle {
+            radius: win.rounded ? height / 2 : 0
+            color: chip.selected ? win.tint
+                   : chip.accented ? win.blend(theme.accent, chip.hovered ? 0.16 : 0.08)
+                   : chip.hovered ? win.hovered : "transparent"
+            border.width: 1
+            border.color: chip.selected || chip.activeFocus ? theme.accent
+                          : chip.accented ? win.blend(theme.accent, 0.5) : win.divider
+        }
+
+        contentItem: Ink {
+            id: chipLabel
+            text: chip.text
+            color: chip.accented ? theme.accent : chip.selected ? theme.foreground : win.quiet
+            font.pixelSize: Math.max(10, win.textSize - 1)
+            font.weight: chip.selected || chip.accented ? Font.DemiBold : Font.Normal
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+    }
 
     component ConversationPane: ColumnLayout {
         id: pane
@@ -772,6 +1015,19 @@ ApplicationWindow {
         property var displayedMessages: []
         property string displayedId: ""
         property double displayedRevision: -1
+        // Each upcoming time is offered once, on the newest message that names it.
+        readonly property var events: {
+            const offers = Object.create(null)
+            const taken = Object.create(null)
+            for (const message of pane.displayedMessages) {
+                const event = smartText.findTime(message.text || "", message.time, win.now)
+                if (!event.when || taken[event.when.getTime()])
+                    continue
+                taken[event.when.getTime()] = true
+                offers[message.id] = event
+            }
+            return offers
+        }
 
         objectName: second ? "secondConversationPane" : "firstConversationPane"
         spacing: 0
@@ -843,7 +1099,7 @@ ApplicationWindow {
             Layout.topMargin: win.splitOpen ? 4 : 7
             Layout.bottomMargin: win.splitOpen ? 4 : 7
             clip: true
-            spacing: win.splitOpen ? 5 : 8
+            spacing: 0
             topMargin: 4
             bottomMargin: 4
             cacheBuffer: 150
@@ -860,33 +1116,78 @@ ApplicationWindow {
             delegate: Item {
                 id: messageRow
                 required property var modelData
+                required property int index
                 readonly property bool outgoing: modelData.mine
                 readonly property var images: modelData.images || []
                 readonly property var files: modelData.files || []
                 readonly property var videos: files.filter(file => file.kind === "video" && file.playable)
                 readonly property var otherFiles: files.filter(file => !(file.kind === "video" && file.playable))
-                readonly property var reactions: modelData.reactions || []
+                readonly property var reactions: (modelData.reactions || []).slice(0, 6)
                 readonly property string styledBody: modelData.styledText || ""
                 readonly property var reply: modelData.reply || ({})
                 readonly property bool canReply: modelData.canReply === true
                 readonly property int replyGutter: replyButton.width + 6
                 readonly property real bubbleWidthLimit: Math.min(width * 0.86, width - replyGutter)
+                // The list runs newest first: the message before this one is the next row.
+                readonly property var previous: pane.displayedMessages[index + 1] || null
+                readonly property var following: index > 0 ? pane.displayedMessages[index - 1] : null
+                readonly property bool startsSection: !previous || win.validTime(modelData.time) && win.validTime(previous.time)
+                    && (modelData.time - previous.time > 3600000 || win.daysAgo(modelData.time) !== win.daysAgo(previous.time))
+                readonly property bool joinsPrevious: !startsSection && sameRun(previous, modelData)
+                readonly property bool joinsNext: sameRun(modelData, following)
+                readonly property bool senderRight: outgoing !== win.rightToLeft
+                readonly property var event: pane.events[modelData.id] || ({})
+                readonly property string eventKey: (modelData.id || "") + "@" + (event.when ? event.when.getTime() : "")
+                readonly property bool eventAdded: win.addedEvents[eventKey] === true
                 width: messageList.width
-                height: messageBody.height
+                height: messageBody.y + messageBody.height
+
+                // Messages from one sender a few minutes apart read as one run.
+                function sameRun(first, second) {
+                    return Boolean(first) && Boolean(second) && first.mine === second.mine
+                        && (first.sender || "") === (second.sender || "")
+                        && win.validTime(first.time) && win.validTime(second.time)
+                        && second.time - first.time < 300000
+                }
 
                 HoverHandler { id: rowHover }
+
+                Item {
+                    id: sectionTime
+                    width: parent.width
+                    visible: messageRow.startsSection && sectionLabel.text !== ""
+                    height: visible ? sectionLabel.implicitHeight + 6
+                                      + (messageRow.index === pane.displayedMessages.length - 1 ? 0 : 10) : 0
+
+                    Ink {
+                        id: sectionLabel
+                        objectName: "messageSectionTime"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 6
+                        text: win.separatorTime(messageRow.modelData.time)
+                        color: win.quiet
+                        font.pixelSize: Math.max(10, win.textSize - 2)
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                }
 
                 Column {
                     id: messageBody
                     anchors.left: messageRow.outgoing ? undefined : parent.left
                     anchors.right: messageRow.outgoing ? parent.right : undefined
-                    width: Math.max(messageBubble.width, messageQuote.width)
+                    y: sectionTime.height
+                    width: Math.max(messageBubble.width, messageQuote.width,
+                                    calendarChip.visible ? calendarChip.implicitWidth : 0)
+                    topPadding: messageRow.joinsPrevious ? 2 : sectionTime.visible ? 0 : win.splitOpen ? 6 : 10
                     spacing: 4
 
                     Ink {
                         width: parent.width
                         text: messageRow.modelData.sender || ""
-                        visible: text !== "" && !messageRow.outgoing
+                        visible: text !== "" && !messageRow.outgoing && !messageRow.joinsPrevious
                         color: win.quiet
                         font.pixelSize: Math.max(10, win.textSize - 2)
                         elide: Text.ElideRight
@@ -941,25 +1242,38 @@ ApplicationWindow {
                         }
                     }
 
+                    Item {
+                        id: bubbleBlock
+                        width: parent.width
+                        height: messageBubble.height + (reactionRow.visible ? reactionRow.height - 6 : 0)
+
                     Rectangle {
                         id: messageBubble
                         objectName: "messageBubble"
+                        readonly property real round: win.rounded ? 16 : 8
+                        readonly property real tight: win.rounded ? 5 : 3
+                        // The corners on the sender's side tighten where a run continues.
+                        readonly property real senderTop: messageRow.joinsPrevious ? tight : round
                         width: Math.min(messageRow.bubbleWidthLimit,
                                         Math.max(messageRow.images.length || messageRow.videos.length ? 248
                                                  : messageRow.files.length ? 220 : 54,
-                                                 bubbleText.implicitWidth + 20))
-                        x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
-                        implicitHeight: bubbleContent.implicitHeight + 15
+                                                 bubbleText.implicitWidth + 24))
+                        x: messageRow.senderRight ? messageBody.width - width : 0
+                        implicitHeight: bubbleContent.implicitHeight + 17
                         color: messageRow.outgoing ? win.tint : win.raised
-                        radius: Math.max(8, Math.min(theme.radius, 12))
+                        radius: round
+                        topLeftRadius: messageRow.senderRight ? round : senderTop
+                        topRightRadius: messageRow.senderRight ? senderTop : round
+                        bottomLeftRadius: messageRow.senderRight ? round : tight
+                        bottomRightRadius: messageRow.senderRight ? tight : round
 
                         Column {
                             id: bubbleContent
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top
-                            anchors.margins: 10
-                            anchors.topMargin: 7
+                            anchors.margins: 12
+                            anchors.topMargin: 8
                             spacing: 7
 
                             Ink {
@@ -989,10 +1303,10 @@ ApplicationWindow {
                                     attachmentId: modelData
                                     width: bubbleContent.width
                                     nearViewport: {
-                                        if (!messageRow || !messageBody || !messageBubble || !bubbleContent
-                                             || !tileDelegate || !messageList)
+                                        if (!messageRow || !messageBody || !bubbleBlock || !messageBubble
+                                             || !bubbleContent || !tileDelegate || !messageList)
                                             return false
-                                        const top = messageRow.y + messageBody.y + messageBubble.y
+                                        const top = messageRow.y + messageBody.y + bubbleBlock.y + messageBubble.y
                                                     + bubbleContent.y + tileDelegate.y
                                         const start = messageList.contentY - messageList.cacheBuffer
                                         const end = messageList.contentY + messageList.height + messageList.cacheBuffer
@@ -1012,10 +1326,10 @@ ApplicationWindow {
                                     fileSize: modelData.size >= 0 ? modelData.size : -1
                                     width: bubbleContent.width
                                     nearViewport: {
-                                        if (!messageRow || !messageBody || !messageBubble || !bubbleContent
-                                             || !videoDelegate || !messageList)
+                                        if (!messageRow || !messageBody || !bubbleBlock || !messageBubble
+                                             || !bubbleContent || !videoDelegate || !messageList)
                                             return false
-                                        const top = messageRow.y + messageBody.y + messageBubble.y
+                                        const top = messageRow.y + messageBody.y + bubbleBlock.y + messageBubble.y
                                                     + bubbleContent.y + videoDelegate.y
                                         const start = messageList.contentY - messageList.cacheBuffer
                                         const end = messageList.contentY + messageList.height + messageList.cacheBuffer
@@ -1035,13 +1349,17 @@ ApplicationWindow {
                         }
                     }
 
-                    Flow {
+                    // Reactions hang on the bubble's far corner, as on a phone.
+                    Row {
+                        id: reactionRow
                         objectName: "messageReactions"
                         visible: win.showReactions && messageRow.reactions.length > 0
-                        width: messageRow.bubbleWidthLimit
-                        x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
-                        layoutDirection: messageRow.outgoing ? Qt.RightToLeft : Qt.LeftToRight
-                        spacing: 4
+                        z: 1
+                        y: messageBubble.height - 6
+                        x: messageRow.senderRight ? messageBubble.x - 6
+                                                  : messageBubble.x + messageBubble.width - width + 6
+                        layoutDirection: messageRow.senderRight ? Qt.LeftToRight : Qt.RightToLeft
+                        spacing: 3
                         Accessible.name: qsTr("Reactions")
                         Accessible.role: Accessible.Grouping
 
@@ -1050,10 +1368,12 @@ ApplicationWindow {
                             delegate: Rectangle {
                                 id: reactionChip
                                 required property var modelData
-                                implicitWidth: reactionText.implicitWidth + 12
-                                implicitHeight: Math.max(19, reactionText.implicitHeight + 4)
-                                radius: Math.min(theme.radius, 8)
-                                color: win.raised
+                                implicitWidth: reactionText.implicitWidth + 14
+                                implicitHeight: Math.max(22, reactionText.implicitHeight + 6)
+                                radius: win.rounded ? height / 2 : 3
+                                color: win.blend(theme.foreground, 0.12)
+                                border.width: 2
+                                border.color: theme.background
                                 Accessible.name: reactionText.text
                                 Accessible.role: Accessible.StaticText
 
@@ -1072,6 +1392,36 @@ ApplicationWindow {
                                 }
                             }
                         }
+                    }
+                    }
+
+                    Ink {
+                        objectName: "messageReadReceipt"
+                        width: parent.width
+                        visible: text !== ""
+                        text: win.validTime(messageRow.modelData.readAt)
+                              ? qsTr("Read %1").arg(messageRow.modelData.readAt.toLocaleTimeString(
+                                    Qt.locale(translator.language), Locale.ShortFormat))
+                              : ""
+                        color: win.quiet
+                        font.pixelSize: Math.max(10, win.textSize - 2)
+                        horizontalAlignment: messageRow.senderRight ? Text.AlignRight : Text.AlignLeft
+                    }
+
+                    Chip {
+                        id: calendarChip
+                        objectName: "calendarChip"
+                        visible: Boolean(messageRow.event.when)
+                        x: messageRow.senderRight ? messageBody.width - width : 0
+                        width: Math.min(implicitWidth, messageRow.bubbleWidthLimit)
+                        accented: !messageRow.eventAdded
+                        selected: messageRow.eventAdded
+                        text: !visible ? ""
+                              : messageRow.eventAdded ? qsTr("Added to calendar")
+                              : qsTr("Add to calendar · %1").arg(win.eventTime(messageRow.event.when))
+                        onClicked: if (!messageRow.eventAdded)
+                            win.addToCalendar(messageRow.eventKey, pane.paneData.title || "",
+                                              messageRow.event.when, messageRow.modelData.text || "")
                     }
 
                     Ink {
@@ -1098,8 +1448,8 @@ ApplicationWindow {
                     width: 27
                     height: 26
                     x: messageBody.x + messageBubble.x
-                        + (messageRow.outgoing !== win.rightToLeft ? -width - 3 : messageBubble.width + 3)
-                    y: messageBody.y + messageBubble.y
+                        + (messageRow.senderRight ? -width - 3 : messageBubble.width + 3)
+                    y: messageBody.y + bubbleBlock.y + messageBubble.y
                     opacity: rowHover.hovered || hovered || activeFocus ? 1 : 0
                     text: win.rightToLeft ? "↪" : "↩"
                     description: qsTr("Reply")
@@ -1146,7 +1496,8 @@ ApplicationWindow {
             spacing: 6
 
             Action {
-                visible: win.inChat || win.choosingSplit || (win.editingConnection && backend.configured)
+                visible: win.inChat || win.choosingSplit || win.catchingUp
+                         || (win.editingConnection && backend.configured)
                 text: win.rightToLeft ? "›" : "‹"
                 description: qsTr("Conversations")
                 iconSize: win.textSize + 10
@@ -1154,20 +1505,59 @@ ApplicationWindow {
             }
 
             LiveDot {
-                visible: !win.inChat && !win.choosingSplit && !(win.editingConnection && backend.configured)
+                visible: !win.inChat && !win.choosingSplit && !win.catchingUp
+                         && !(win.editingConnection && backend.configured)
                 Layout.leftMargin: 4
                 Layout.rightMargin: 5
                 Layout.preferredHeight: 8
                 Layout.preferredWidth: 8
             }
 
-            Ink {
+            Avatar {
+                objectName: "chatAvatar"
+                visible: backend.showAvatars && win.inChat && !win.splitOpen
+                title: backend.chatTitle
+                source: (backend.chats.find(row => row.id === backend.chatId) || {}).avatar || ""
+                key: backend.chatId
+                size: Math.max(28, win.textSize + 16)
+            }
+
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: win.choosingSplit ? qsTr("Choose a second conversation")
-                      : win.inChat && !win.splitOpen ? backend.chatTitle : "Visk"
-                font.weight: Font.DemiBold
-                font.pixelSize: win.textSize + 2
-                elide: Text.ElideRight
+                Layout.leftMargin: win.inChat && !win.splitOpen ? 3 : 0
+                spacing: 0
+
+                Ink {
+                    Layout.fillWidth: true
+                    text: win.choosingSplit ? qsTr("Choose a second conversation")
+                          : win.catchingUp ? qsTr("Catch up")
+                          : win.inChat && !win.splitOpen ? backend.chatTitle : "Visk"
+                    font.weight: Font.DemiBold
+                    font.pixelSize: win.textSize + 2
+                    elide: Text.ElideRight
+                }
+
+                Ink {
+                    Layout.fillWidth: true
+                    visible: win.inChat && !win.splitOpen
+                    text: {
+                        const chat = backend.chats.find(row => row.id === backend.chatId)
+                        return chat ? win.networkName(chat)
+                                    : backend.chatId.startsWith("tg:") ? qsTr("Telegram") : qsTr("iMessage")
+                    }
+                    color: win.quiet
+                    font.pixelSize: Math.max(10, win.textSize - 2)
+                    elide: Text.ElideRight
+                }
+            }
+
+            Action {
+                objectName: "catchUpButton"
+                visible: backend.configured && !win.setupVisible && !win.inChat && !win.choosingSplit
+                         && !win.catchingUp && win.unreadCount > 0
+                text: qsTr("Catch up")
+                iconSize: Math.max(10, win.textSize - 1)
+                onClicked: win.showCatchUp()
             }
 
             LiveDot {
@@ -1220,6 +1610,7 @@ ApplicationWindow {
             Action {
                 objectName: "settingsButton"
                 visible: backend.configured && !win.setupVisible && !win.inChat && !win.choosingSplit
+                         && !win.catchingUp
                 enabled: !backend.sending
                 text: "⋯"
                 description: qsTr("Connection settings")
@@ -1245,7 +1636,7 @@ ApplicationWindow {
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: win.setupVisible ? 0 : win.inChat ? 2 : 1
+            currentIndex: win.setupVisible ? 0 : win.inChat ? 2 : win.catchingUp ? 3 : 1
 
             Item {
                 ColumnLayout {
@@ -1337,6 +1728,38 @@ ApplicationWindow {
                         Keys.onDownPressed: chatList.incrementCurrentIndex()
                     }
 
+                    Flow {
+                        objectName: "chatFilters"
+                        Layout.fillWidth: true
+                        visible: backend.chats.length > 0 && !win.choosingSplit
+                        spacing: 6
+                        Accessible.name: qsTr("Show")
+                        Accessible.role: Accessible.Grouping
+
+                        Repeater {
+                            model: [
+                                { key: "all", label: qsTr("All") },
+                                { key: "unread", label: win.unreadCount
+                                      ? qsTr("Unread %1").arg(win.unreadCount.toLocaleString(Qt.locale(translator.language), "f", 0))
+                                      : qsTr("Unread") },
+                                { key: "imessage", label: qsTr("iMessage"), both: true },
+                                { key: "telegram", label: qsTr("Telegram"), both: true }
+                            ].filter(filter => !filter.both || win.bothNetworks)
+                            delegate: Chip {
+                                required property var modelData
+                                objectName: "chatFilter_" + modelData.key
+                                text: modelData.label
+                                selected: win.chatFilter === modelData.key
+                                Accessible.checkable: true
+                                Accessible.checked: selected
+                                onClicked: {
+                                    win.chatFilter = modelData.key
+                                    chatList.currentIndex = 0
+                                }
+                            }
+                        }
+                    }
+
                     ListView {
                         id: chatList
                         objectName: "chatList"
@@ -1350,15 +1773,36 @@ ApplicationWindow {
                         keyNavigationWraps: true
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+                        // Questions you have not answered in the last three days come
+                        // first, under their own heading, unless you are searching.
                         readonly property var visibleChats: {
                             const term = search.text.trim().toLocaleLowerCase()
-                            return backend.chats.filter(chat =>
+                            const filter = win.choosingSplit ? "all" : win.chatFilter
+                            const rows = backend.chats.filter(chat =>
                                 (!win.choosingSplit || chat.id !== backend.chatId)
-                                && (!term || chat.title.toLocaleLowerCase().includes(term)))
+                                && (!term || chat.title.toLocaleLowerCase().includes(term))
+                                && (filter === "all" || (filter === "unread" ? chat.unread
+                                    : (chat.network === "telegram") === (filter === "telegram"))))
+                            const recent = chat => chat.awaitingReply && win.validTime(chat.time)
+                                && win.now - chat.time < 3 * 86400000
+                            if (term || win.choosingSplit || !rows.some(recent))
+                                return rows
+                            const waiting = rows.filter(recent)
+                            const rest = rows.filter(chat => !recent(chat))
+                            const head = (title, chat, i, waits) =>
+                                Object.assign({}, chat, { heading: i === 0 ? title : "", waiting: waits })
+                            return waiting.map((chat, i) => head(qsTr("Needs a reply"), chat, i, true))
+                                .concat(rest.map((chat, i) => head(qsTr("Recent"), chat, i, false)))
                         }
                         model: visibleChats
                         Keys.onReturnPressed: chatList.openSelection()
                         Keys.onEnterPressed: chatList.openSelection()
+                        // Delete takes the selected chat out of "Needs a reply".
+                        Keys.onDeletePressed: {
+                            const chat = visibleChats[Math.max(0, currentIndex)]
+                            if (chat && chat.waiting)
+                                backend.dismissReply(chat.id)
+                        }
 
                         function openSelection() {
                             const chat = visibleChats[Math.max(0, currentIndex)]
@@ -1372,69 +1816,131 @@ ApplicationWindow {
                             required property int index
                             readonly property string service: modelData.service || ""
                             readonly property bool unread: modelData.unread === true
+                            readonly property string heading: modelData.heading || ""
+                            readonly property int headingHeight: heading ? Math.max(24, win.textSize + 14) : 0
                             width: chatList.width
-                            height: 54
-                            leftPadding: 12
-                            rightPadding: 11
+                            height: Math.max(56, win.textSize * 2 + 26) + headingHeight
+                            topPadding: headingHeight
+                            leftPadding: 10
+                            rightPadding: 10
                             hoverEnabled: true
                             focusPolicy: Qt.ClickFocus
                             Accessible.name: modelData.title
-                            Accessible.description: [service, unread ? qsTr("Unread") : ""].filter(Boolean).join(" · ")
+                            Accessible.description: [win.networkName(modelData),
+                                                     unread ? qsTr("Unread") : "",
+                                                     modelData.awaitingReply ? qsTr("Needs a reply") : "",
+                                                     win.shortTime(modelData.time)].filter(Boolean).join(" · ")
                             onClicked: {
                                 chatList.currentIndex = index
                                 win.selectChat(modelData.id)
                             }
-                            background: Rectangle {
-                                radius: Math.min(theme.radius, 8)
-                                color: chatRow.ListView.isCurrentItem ? win.raised
-                                       : chatRow.hovered ? win.hovered : "transparent"
-                                border.width: chatRow.activeFocus ? 1 : 0
-                                border.color: theme.accent
+                            background: Item {
+                                Ink {
+                                    objectName: "chatListHeading"
+                                    visible: chatRow.heading !== ""
+                                    x: 6
+                                    width: parent.width - 12
+                                    height: chatRow.headingHeight
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: chatRow.heading.toLocaleUpperCase()
+                                    color: win.quiet
+                                    font.pixelSize: Math.max(10, win.textSize - 2)
+                                    font.weight: Font.DemiBold
+                                    font.letterSpacing: 0.6
+                                    Accessible.role: Accessible.Heading
+                                }
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.topMargin: chatRow.headingHeight
+                                    radius: Math.min(theme.radius, 10)
+                                    color: chatRow.ListView.isCurrentItem ? win.raised
+                                           : chatRow.hovered ? win.hovered : "transparent"
+                                    border.width: chatRow.activeFocus ? 1 : 0
+                                    border.color: theme.accent
+                                }
                             }
                             contentItem: RowLayout {
-                                spacing: 8
+                                spacing: 11
+
+                                Avatar {
+                                    objectName: "chatRowAvatar"
+                                    visible: backend.showAvatars
+                                    title: chatRow.modelData.title
+                                    key: chatRow.modelData.id
+                                    network: chatRow.modelData.network || ""
+                                    source: chatRow.modelData.avatar || ""
+                                    size: Math.max(34, win.textSize * 2 + 10)
+                                }
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 3
-                                    Ink {
+
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: chatRow.modelData.title
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                        maximumLineCount: 1
+                                        spacing: 8
+
+                                        Ink {
+                                            Layout.fillWidth: true
+                                            text: chatRow.modelData.title
+                                            font.weight: chatRow.unread ? Font.Bold : Font.DemiBold
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 1
+                                        }
+                                        Ink {
+                                            visible: text !== ""
+                                            text: chatRow.service
+                                            color: win.quiet
+                                            font.pixelSize: Math.max(10, win.textSize - 2)
+                                        }
+                                        Ink {
+                                            objectName: "chatTime"
+                                            visible: text !== ""
+                                            text: win.shortTime(chatRow.modelData.time)
+                                            color: chatRow.unread ? theme.accent : win.quiet
+                                            font.pixelSize: Math.max(10, win.textSize - 2)
+                                        }
                                     }
-                                    Ink {
+
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: (chatRow.modelData.preview || "").replace(/\s+/g, " ")
-                                        color: win.quiet
-                                        font.pixelSize: Math.max(10, win.textSize - 1)
-                                        elide: Text.ElideRight
-                                        maximumLineCount: 1
-                                        visible: text !== ""
+                                        spacing: 8
+
+                                        Ink {
+                                            Layout.fillWidth: true
+                                            text: win.previewLine(chatRow.modelData)
+                                            color: chatRow.unread ? theme.foreground : win.quiet
+                                            font.pixelSize: Math.max(10, win.textSize - 1)
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 1
+                                            visible: text !== ""
+                                        }
+                                        Item {
+                                            Layout.fillWidth: true
+                                            visible: !chatRow.modelData.preview
+                                        }
+                                        Action {
+                                            objectName: "dismissReplyButton"
+                                            visible: chatRow.modelData.waiting === true
+                                                     && (chatRow.hovered || chatRow.ListView.isCurrentItem)
+                                            Layout.preferredWidth: 24
+                                            Layout.preferredHeight: 22
+                                            text: "×"
+                                            description: qsTr("Doesn't need a reply")
+                                            iconSize: win.textSize + 2
+                                            focusPolicy: Qt.NoFocus
+                                            onClicked: backend.dismissReply(chatRow.modelData.id)
+                                        }
+                                        Rectangle {
+                                            objectName: "unreadDot"
+                                            visible: chatRow.unread
+                                            Layout.preferredHeight: 8
+                                            Layout.preferredWidth: 8
+                                            radius: 4
+                                            color: theme.accent
+                                        }
                                     }
-                                }
-
-                                Ink {
-                                    visible: text !== ""
-                                    text: chatRow.service
-                                    color: win.quiet
-                                    font.pixelSize: Math.max(10, win.textSize - 2)
-                                }
-
-                                Rectangle {
-                                    objectName: "unreadDot"
-                                    visible: chatRow.unread
-                                    Layout.preferredHeight: 6
-                                    Layout.preferredWidth: 6
-                                    radius: 3
-                                    color: theme.accent
-                                }
-
-                                Ink {
-                                    text: win.rightToLeft ? "‹" : "›"
-                                    font.pixelSize: win.textSize + 6
-                                    color: win.quiet
                                 }
                             }
                         }
@@ -1541,10 +2047,41 @@ ApplicationWindow {
                         }
                     }
 
+                    // Short answers when the newest message asks you something.
+                    Flow {
+                        id: quickReplies
+                        objectName: "quickReplies"
+                        readonly property var latest: backend.messages.length
+                                                      ? backend.messages[backend.messages.length - 1] : null
+                        readonly property var suggestions: latest && !latest.mine && !win.activeReply.id
+                                                           ? smartText.quickReplies(latest.text || "") : []
+                        visible: suggestions.length > 0 && composer.text === ""
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 11
+                        Layout.rightMargin: 11
+                        Layout.topMargin: 9
+                        spacing: 6
+                        Accessible.name: qsTr("Suggested replies")
+                        Accessible.role: Accessible.Grouping
+
+                        Repeater {
+                            model: quickReplies.suggestions
+                            delegate: Chip {
+                                required property string modelData
+                                text: modelData
+                                onClicked: {
+                                    composer.text = modelData
+                                    composer.cursorPosition = composer.length
+                                    composer.forceActiveFocus()
+                                }
+                            }
+                        }
+                    }
+
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.margins: 11
-                        Layout.topMargin: win.activeReply.id ? 4 : 11
+                        Layout.topMargin: win.activeReply.id ? 4 : quickReplies.visible ? 7 : 11
                         spacing: 7
 
                         ScrollView {
@@ -1556,7 +2093,7 @@ ApplicationWindow {
                             background: Rectangle {
                                 objectName: "composerBackground"
                                 color: win.raised
-                                radius: Math.min(theme.radius, 8)
+                                radius: win.rounded ? Math.min(20, height / 2) : Math.min(theme.radius, 8)
                                 border.width: 1
                                 border.color: win.divider
                             }
@@ -1564,8 +2101,8 @@ ApplicationWindow {
                             TextArea {
                                 id: composer
                                 objectName: "composer"
-                                leftPadding: 11
-                                rightPadding: 11
+                                leftPadding: win.rounded ? 15 : 11
+                                rightPadding: win.rounded ? 15 : 11
                                 topPadding: 10
                                 bottomPadding: 8
                                 wrapMode: TextEdit.Wrap
@@ -1611,14 +2148,163 @@ ApplicationWindow {
                         Action {
                             objectName: "sendButton"
                             Layout.preferredHeight: 41
-                            Layout.preferredWidth: 42
+                            Layout.preferredWidth: 41
                             Layout.alignment: Qt.AlignBottom
                             filled: true
+                            round: true
                             text: "↑"
                             description: qsTr("Send")
                             iconSize: win.textSize + 7
                             enabled: composer.text.trim() !== ""
                             onClicked: win.sendDraft()
+                        }
+                    }
+                }
+            }
+
+            // Catch up: the newest message of each unread conversation, at a glance.
+            Item {
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    spacing: 10
+
+                    Ink {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 2
+                        text: qsTr("The newest message in each unread conversation.")
+                        color: win.quiet
+                        font.pixelSize: Math.max(10, win.textSize - 1)
+                        wrapMode: Text.Wrap
+                    }
+
+                    ListView {
+                        id: catchUpList
+                        objectName: "catchUpList"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 8
+                        keyNavigationWraps: true
+                        model: win.catchingUp ? backend.chats.filter(chat => chat.unread) : []
+                        Accessible.name: qsTr("Catch up")
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        Keys.onReturnPressed: if (currentItem) currentItem.clicked()
+                        Keys.onEnterPressed: if (currentItem) currentItem.clicked()
+
+                        delegate: AbstractButton {
+                            id: card
+                            required property var modelData
+                            required property int index
+                            readonly property var event: smartText.findTime(modelData.preview || "", modelData.time, win.now)
+                            readonly property string eventKey: modelData.id + "@" + (event.when ? event.when.getTime() : "")
+                            readonly property bool eventAdded: win.addedEvents[eventKey] === true
+                            width: catchUpList.width
+                            padding: 13
+                            hoverEnabled: true
+                            focusPolicy: Qt.NoFocus
+                            Accessible.name: modelData.title
+                            Accessible.description: win.previewLine(modelData)
+                            onClicked: win.showChat(modelData.id)
+
+                            background: Rectangle {
+                                radius: win.rounded ? 12 : 0
+                                color: card.hovered ? win.hovered : win.raised
+                                border.width: 1
+                                border.color: card.ListView.isCurrentItem && catchUpList.activeFocus
+                                              ? theme.accent : win.divider
+                            }
+
+                            contentItem: ColumnLayout {
+                                spacing: 9
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+
+                                    Avatar {
+                                        visible: backend.showAvatars
+                                        title: card.modelData.title
+                                        key: card.modelData.id
+                                        network: card.modelData.network || ""
+                                        source: card.modelData.avatar || ""
+                                        size: Math.max(28, win.textSize + 16)
+                                    }
+                                    Ink {
+                                        Layout.fillWidth: true
+                                        text: card.modelData.title
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+                                    Rectangle {
+                                        objectName: "awaitingReplyBadge"
+                                        visible: card.modelData.awaitingReply === true
+                                        implicitWidth: awaitingLabel.implicitWidth + 14
+                                        implicitHeight: awaitingLabel.implicitHeight + 5
+                                        radius: win.rounded ? height / 2 : 2
+                                        color: theme.accent
+
+                                        Ink {
+                                            id: awaitingLabel
+                                            anchors.centerIn: parent
+                                            text: qsTr("Needs a reply")
+                                            color: theme.accentForeground
+                                            font.pixelSize: Math.max(10, win.textSize - 2)
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+                                    Ink {
+                                        visible: !card.modelData.awaitingReply && text !== ""
+                                        text: win.shortTime(card.modelData.time)
+                                        color: win.quiet
+                                        font.pixelSize: Math.max(10, win.textSize - 2)
+                                    }
+                                }
+
+                                Ink {
+                                    Layout.fillWidth: true
+                                    visible: text !== ""
+                                    text: win.previewLine(card.modelData)
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 3
+                                    elide: Text.ElideRight
+                                    lineHeight: 1.15
+                                }
+
+                                Chip {
+                                    visible: Boolean(card.event.when)
+                                    accented: !card.eventAdded
+                                    selected: card.eventAdded
+                                    text: !visible ? ""
+                                          : card.eventAdded ? qsTr("Added to calendar")
+                                          : qsTr("Add to calendar · %1").arg(win.eventTime(card.event.when))
+                                    onClicked: if (!card.eventAdded)
+                                        win.addToCalendar(card.eventKey, card.modelData.title,
+                                                          card.event.when, card.modelData.preview || "")
+                                }
+                            }
+                        }
+
+                        Ink {
+                            visible: catchUpList.count === 0
+                            anchors.centerIn: parent
+                            width: parent.width - 22
+                            text: qsTr("You're all caught up.")
+                            color: win.quiet
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                    }
+
+                    Action {
+                        objectName: "markAllReadButton"
+                        Layout.alignment: Qt.AlignRight
+                        visible: win.unreadCount > 0
+                        filled: true
+                        text: qsTr("Mark all as read")
+                        onClicked: {
+                            backend.markAllRead()
+                            win.showList()
                         }
                     }
                 }
@@ -2094,6 +2780,288 @@ ApplicationWindow {
         }
     }
 
+    // Ctrl+K: one field for conversations, the messages Visk holds, and commands.
+    Popup {
+        id: palette
+        objectName: "palette"
+        parent: Overlay.overlay
+        x: 10
+        y: 10
+        width: Math.max(0, win.width - 20)
+        height: Math.max(0, Math.min(win.height - 20, 440))
+        modal: true
+        focus: true
+        padding: 0
+        onOpened: paletteField.forceActiveFocus()
+        onClosed: Qt.callLater(win.focusPage)
+        Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
+        background: Rectangle {
+            color: theme.background
+            border.color: win.divider
+            radius: theme.radius
+        }
+
+        function show() {
+            paletteField.clear()
+            paletteList.currentIndex = 0
+            open()
+        }
+
+        function activate(row) {
+            if (!row)
+                return
+            close()
+            if (row.kind === "command")
+                row.command.run()
+            else
+                win.selectChat(row.id)
+        }
+
+        // Plain text with every match of term marked, for StyledText.
+        function highlight(text, term) {
+            const escape = value => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+            if (!term)
+                return escape(text)
+            const lower = text.toLocaleLowerCase()
+            let result = ""
+            let start = 0
+            for (let found = lower.indexOf(term); found >= 0; found = lower.indexOf(term, start)) {
+                result += escape(text.slice(start, found)) + "<b><font color=\"" + theme.accent + "\">"
+                          + escape(text.slice(found, found + term.length)) + "</font></b>"
+                start = found + term.length
+            }
+            return result + escape(text.slice(start))
+        }
+
+        readonly property var commands: [
+            { label: qsTr("Catch up"), when: win.unreadCount > 0, run: () => win.showCatchUp() },
+            { label: qsTr("Mark all as read"), when: win.unreadCount > 0, run: () => backend.markAllRead() },
+            { label: qsTr("Doesn't need a reply"),
+              when: win.inChat && backend.chats.some(chat => chat.id === backend.chatId && chat.awaitingReply),
+              run: () => backend.dismissReply(backend.chatId) },
+            { label: win.splitOpen ? qsTr("Close split view") : qsTr("Split view"), key: "Ctrl+D",
+              when: win.inChat, run: () => win.toggleSplit() },
+            { label: qsTr("Edit contact alias"), key: "F2", when: editAliasButton.visible, run: () => aliasDialog.edit() },
+            { label: qsTr("Toggle timestamps"), key: "Ctrl+T", when: true,
+              run: () => win.showTimestamps = !win.showTimestamps },
+            { label: qsTr("Toggle reactions"), key: "Ctrl+R", when: true,
+              run: () => win.showReactions = !win.showReactions },
+            { label: backend.showAvatars ? qsTr("Hide avatars") : qsTr("Show avatars"), key: "Ctrl+Shift+A",
+              when: true, run: () => backend.showAvatars = !backend.showAvatars },
+            { label: qsTr("Refresh"), key: "Ctrl+Shift+R", when: true, run: () => backend.refresh() },
+            { label: qsTr("Connection settings"), when: !backend.sending, run: () => connectionDialog.openProvider(false) },
+            { label: qsTr("Keyboard shortcuts"), key: "F1", when: true, run: () => help.open() }
+        ]
+
+        readonly property var results: {
+            if (!palette.visible)
+                return []
+            const term = paletteField.text.trim().toLocaleLowerCase()
+            const rows = []
+            backend.chats.filter(chat => !term || chat.title.toLocaleLowerCase().includes(term))
+                .slice(0, term ? 6 : 4)
+                .forEach((chat, i) => rows.push({
+                    kind: "chat", id: chat.id, chat: chat,
+                    heading: i === 0 ? qsTr("Conversations") : "",
+                    label: palette.highlight(chat.title, term), detail: win.previewLine(chat)
+                }))
+            if (term.length >= 2)
+                backend.searchMessages(term, 8).forEach((hit, i) => rows.push({
+                    kind: "message", id: hit.chatId,
+                    heading: i === 0 ? qsTr("Messages") : "",
+                    label: palette.highlight(hit.text, term),
+                    detail: [hit.title, win.shortTime(hit.time)].filter(Boolean).join(" · ")
+                }))
+            palette.commands.filter(command => command.when && (!term || command.label.toLocaleLowerCase().includes(term)))
+                .forEach((command, i) => rows.push({
+                    kind: "command", command: command, key: command.key || "",
+                    heading: i === 0 ? qsTr("Commands") : "",
+                    label: palette.highlight(command.label, term), detail: ""
+                }))
+            return rows
+        }
+
+        contentItem: ColumnLayout {
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            spacing: 0
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: 8
+                spacing: 6
+
+                Field {
+                    id: paletteField
+                    objectName: "paletteField"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Search or run a command")
+                    Accessible.name: placeholderText
+                    onTextChanged: paletteList.currentIndex = 0
+                    onAccepted: palette.activate(palette.results[Math.max(0, paletteList.currentIndex)])
+                    Keys.onUpPressed: paletteList.decrementCurrentIndex()
+                    Keys.onDownPressed: paletteList.incrementCurrentIndex()
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: win.divider
+            }
+
+            ListView {
+                id: paletteList
+                objectName: "paletteList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.margins: 6
+                clip: true
+                keyNavigationWraps: true
+                model: palette.results
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                delegate: AbstractButton {
+                    id: paletteRow
+                    required property var modelData
+                    required property int index
+                    readonly property int headingHeight: modelData.heading ? Math.max(24, win.textSize + 14) : 0
+                    width: paletteList.width
+                    height: Math.max(40, win.textSize * (modelData.detail ? 2 : 1) + 24) + headingHeight
+                    topPadding: headingHeight + 4
+                    bottomPadding: 4
+                    leftPadding: 10
+                    rightPadding: 10
+                    hoverEnabled: true
+                    focusPolicy: Qt.NoFocus
+                    Accessible.name: modelData.kind === "command" ? modelData.command.label : labelText.text
+                    Accessible.description: modelData.detail
+                    onClicked: palette.activate(modelData)
+                    onHoveredChanged: if (hovered) paletteList.currentIndex = index
+
+                    background: Item {
+                        Ink {
+                            visible: paletteRow.modelData.heading !== ""
+                            x: 8
+                            width: parent.width - 16
+                            height: paletteRow.headingHeight
+                            verticalAlignment: Text.AlignVCenter
+                            text: (paletteRow.modelData.heading || "").toLocaleUpperCase()
+                            color: win.quiet
+                            font.pixelSize: Math.max(10, win.textSize - 2)
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 0.6
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.topMargin: paletteRow.headingHeight
+                            radius: Math.min(theme.radius, 8)
+                            color: paletteRow.ListView.isCurrentItem ? win.raised : "transparent"
+
+                            Rectangle {
+                                visible: paletteRow.ListView.isCurrentItem
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: 6
+                                anchors.bottomMargin: 6
+                                width: 2
+                                color: theme.accent
+                            }
+                        }
+                    }
+
+                    contentItem: RowLayout {
+                        spacing: 10
+
+                        Avatar {
+                            visible: backend.showAvatars && paletteRow.modelData.kind === "chat"
+                            title: paletteRow.modelData.chat ? paletteRow.modelData.chat.title : ""
+                            source: paletteRow.modelData.chat ? paletteRow.modelData.chat.avatar || "" : ""
+                            key: paletteRow.modelData.id || ""
+                            size: Math.max(26, win.textSize + 14)
+                        }
+
+                        Rectangle {
+                            visible: paletteRow.modelData.kind !== "chat"
+                            implicitWidth: Math.max(26, win.textSize + 14)
+                            implicitHeight: implicitWidth
+                            radius: win.rounded ? 7 : 0
+                            color: win.raised
+
+                            NetworkIcon {
+                                visible: paletteRow.modelData.kind === "message"
+                                anchors.centerIn: parent
+                                width: parent.width * 0.55
+                                height: width
+                            }
+                            Ink {
+                                visible: paletteRow.modelData.kind === "command"
+                                anchors.centerIn: parent
+                                text: win.rightToLeft ? "‹" : "›"
+                                color: win.quiet
+                                font.pixelSize: win.textSize + 4
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Ink {
+                                id: labelText
+                                Layout.fillWidth: true
+                                textFormat: Text.StyledText
+                                text: paletteRow.modelData.label
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                            }
+                            Ink {
+                                Layout.fillWidth: true
+                                visible: text !== ""
+                                text: paletteRow.modelData.detail || ""
+                                color: win.quiet
+                                font.pixelSize: Math.max(10, win.textSize - 2)
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                            }
+                        }
+
+                        Ink {
+                            visible: text !== ""
+                            text: paletteRow.modelData.key || ""
+                            color: win.quiet
+                            font.pixelSize: Math.max(10, win.textSize - 2)
+                        }
+                    }
+                }
+
+                Ink {
+                    visible: paletteList.count === 0
+                    anchors.centerIn: parent
+                    width: parent.width - 22
+                    text: qsTr("Nothing found")
+                    color: win.quiet
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                }
+            }
+
+            Ink {
+                Layout.fillWidth: true
+                Layout.leftMargin: 14
+                Layout.rightMargin: 14
+                Layout.bottomMargin: 9
+                Layout.topMargin: 2
+                text: qsTr("↑ ↓ to choose · Enter to open · Esc to close")
+                color: win.quiet
+                font.pixelSize: Math.max(10, win.textSize - 2)
+                elide: Text.ElideRight
+            }
+        }
+    }
+
     Popup {
         id: help
         objectName: "help"
@@ -2127,11 +3095,13 @@ ApplicationWindow {
                 model: [
                     { key: "Enter", label: qsTr("Send a message") },
                     { key: "Shift+Enter", label: qsTr("New line") },
+                    { key: "Ctrl+K", label: qsTr("Search and commands") },
                     { key: "Ctrl+F", label: qsTr("Find a conversation") },
                     { key: "F2", label: qsTr("Edit contact alias") },
                     { key: "Ctrl+↑ / ↓", label: qsTr("Resize window") },
                     { key: "Ctrl+D", label: qsTr("Split view") },
                     { key: "Ctrl+R", label: qsTr("Toggle reactions") },
+                    { key: "Ctrl+Shift+A", label: qsTr("Toggle avatars") },
                     { key: "Ctrl+Shift+R", label: qsTr("Refresh") },
                     { key: "Ctrl+T", label: qsTr("Toggle timestamps") },
                     { key: "Esc", label: qsTr("Go back or hide") },

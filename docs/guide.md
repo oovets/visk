@@ -79,6 +79,26 @@ It prompts you for any credentials it needs. Get your API ID and hash under
 
 - Press **Ctrl+F** to find conversations by name. Visk uses contact names from
   BlueBubbles when available, and a dot marks chats with unread messages.
+  Each conversation shows when its last message arrived, who wrote it in a
+  group, and whether it came through iMessage or Telegram. One-to-one iMessage
+  chats show the contact's photo from your Mac's Contacts when BlueBubbles has
+  one, Telegram chats the person's or group's profile photo, and others show
+  initials. Press
+  **Ctrl+Shift+A** to hide or show the avatars; Visk keeps your choice.
+- Use the filters above the conversation list to show **All**, **Unread**, or only
+  iMessage or Telegram chats. Questions from the last three days that you have
+  not answered appear first under **Needs a reply**. If one needs no answer,
+  click **×** on its row or select it and press **Delete**; it comes back only
+  with a newer message.
+- Press **Ctrl+K** to search conversations and the messages Visk has loaded, or
+  to run a command such as **Mark all as read** or **Split view**.
+- Click **Catch up** when you have unread conversations to see the newest
+  message in each one. Click a card to open the chat.
+- When a message names an upcoming time, such as "kl. 10 imorgon" or
+  "Saturday at 5", click **Add to calendar** under it. Visk opens a one-hour
+  event in your calendar app. When the newest message asks a question, suggested
+  replies appear above the writing field. Click one to put it in the field.
+  Visk reads these on your computer and sends nothing anywhere.
 - Open a direct conversation and click the pencil or press **F2** to set a
   local contact alias. Remove the alias in the same dialog to restore the
   original name.
@@ -87,8 +107,8 @@ It prompts you for any credentials it needs. Get your API ID and hash under
   to return to the selected conversation.
 - Hover over a message and click **↩** to reply. The original appears above the
   writing field until you send the reply or close the quote. In the chat,
-  replies show a short quote and who sent it. Reactions appear under the
-  message they belong to.
+  replies show a short quote and who sent it. Reactions sit on the corner of
+  the message they belong to, and your latest message shows when it was read.
 - Type a standalone smiley such as `:-)`, `;)` or `<3` to turn it into an emoji.
   Press **Ctrl+Z** to keep the original text.
 - Click a link to open it in your browser. Click a photo to open it fullscreen,
@@ -125,11 +145,13 @@ Use the full path to the binary if `~/.local/bin` is missing from your session's
 | ↑ / ↓ | Move through the conversation list |
 | Enter | Open the selected conversation or send a message |
 | Shift+Enter | Insert a line break |
-| Ctrl+F / Ctrl+K | Find a conversation |
+| Ctrl+K | Search conversations and messages, or run a command |
+| Ctrl+F | Find a conversation |
 | F2 | Edit the current contact's alias |
 | Ctrl+↑ / Ctrl+↓ | Grow or shrink the window |
 | Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
+| Ctrl+Shift+A | Show or hide avatars, which Visk remembers |
 | Ctrl+Shift+R | Reload the current view |
 | Ctrl+T | Show or hide message timestamps, which start hidden |
 | Esc | Close search, cancel a reply, go back, close the photo viewer or player, or hide Visk |
