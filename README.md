@@ -14,13 +14,27 @@ to set up a separate connection. Visk stores that password in your keyring.
 If the credentials are available only in your terminal, run
 `visk --import-environment` once to make them available from the app launcher.
 
+Closing the chat window hides Visk in the system tray while it keeps receiving
+messages. Click its tray icon to show it again. A dot in the conversation list
+marks unread messages.
+
+Run `visk --toggle` from a global shortcut to show or hide the same instance.
+On Omarchy, this can be added to your personal Hyprland bindings.
+
+```lua
+o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
+```
+
 | Key | Action |
 |---|---|
 | Enter | Open the selected conversation or send the message |
 | Shift+Enter | Insert a line break |
 | Ctrl+K | Find a conversation |
 | Ctrl+R | Reload the current view |
-| Esc | Go back or close |
+| Ctrl+T | Show or hide message timestamps |
+| Ctrl+W | Hide Visk |
+| Ctrl+Q | Quit Visk |
+| Esc | Go back or hide |
 | F1 | Show keyboard shortcuts |
 
 ## Build and install

@@ -1,0 +1,44 @@
+#pragma once
+
+#include <QObject>
+#include <QPointer>
+
+#include <memory>
+
+class QAction;
+class QIcon;
+class QMenu;
+class QQuickWindow;
+class QSystemTrayIcon;
+
+class DesktopControls : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.oovets.Visk")
+
+public:
+    enum class Startup { Primary, Forwarded, Failed };
+
+    explicit DesktopControls(QObject *parent = nullptr);
+    ~DesktopControls() override;
+
+    Startup start(bool toggle);
+    void attach(QQuickWindow *window, const QIcon &icon);
+    void retranslate();
+
+public slots:
+    Q_SCRIPTABLE void Show();
+    Q_SCRIPTABLE void Toggle();
+
+private:
+    enum class PendingVisibility { None, Show, Hide, Toggle };
+
+    bool windowShown() const;
+
+    std::unique_ptr<QMenu> m_menu;
+    std::unique_ptr<QSystemTrayIcon> m_tray;
+    QPointer<QQuickWindow> m_window;
+    QAction *m_visibilityAction = nullptr;
+    QAction *m_quitAction = nullptr;
+    PendingVisibility m_pending = PendingVisibility::None;
+    bool m_serviceRegistered = false;
+};

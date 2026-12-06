@@ -19,6 +19,7 @@ constexpr int requestTimeout = 15000;
 constexpr int messageLimit = 64;
 constexpr int chatLimit = 50;
 constexpr int chatScanLimit = 1000;
+constexpr int seenIncomingLimit = 4096;
 constexpr int initialRetryDelay = 2000;
 constexpr int recentSyncInterval = 10000;
 constexpr qint64 recentSyncOverlap = 60000;
@@ -185,13 +186,18 @@ void Backend::setWindowActive(bool active) {
         return;
     if (active) {
         m_recentSync.start();
+        clearSelectedUnread();
         refreshOpenView();
+        if (!m_chatId.isEmpty())
+            loadRecentMessages();
     } else {
         m_recentSync.stop();
     }
 }
 
 bool Backend::openConnection(const QString &url, const QString &password) {
+    if (sending())
+        return false;
     const QUrl server(url.trimmed(), QUrl::StrictMode);
     if (!server.isValid() || server.host().isEmpty()
         || (server.scheme() != "http" && server.scheme() != "https")
@@ -211,8 +217,13 @@ bool Backend::openConnection(const QString &url, const QString &password) {
     m_password = password;
     m_chats.clear();
     m_chatData.clear();
+    m_unreadChats.clear();
+    m_seenIncoming.clear();
+    m_seenIncomingOrder.clear();
+    m_unreadSince = QDateTime::currentMSecsSinceEpoch();
     m_contacts.clear();
     m_sendErrors.clear();
+    m_acceptedOutgoing.clear();
     m_loadingChats = false;
     m_reloadChats = false;
     m_loadingRecent = false;
@@ -220,10 +231,6 @@ bool Backend::openConnection(const QString &url, const QString &password) {
     m_loadingContacts = false;
     m_contactsLoaded = false;
     m_retryDelay = initialRetryDelay;
-    if (std::exchange(m_sending, false)) {
-        emit sendingChanged();
-        emit sendFinished(false);
-    }
     closeChat();
     emit configuredChanged();
     emit chatsChanged();
@@ -245,6 +252,7 @@ void Backend::openChat(const QString &id) {
     m_loadingHistory = false;
     m_reloadHistory = false;
     setError(m_sendErrors.value(id, Error::None));
+    clearSelectedUnread();
     emit chatChanged();
     rebuildMessages();
     loadMessages();
@@ -367,11 +375,14 @@ void Backend::loadChats() {
                     entry.latest = existing->latest;
                     entry.activity = existing->activity;
                 }
+                observeIncoming(id, entry.latest, createdAt(entry.latest) > m_unreadSince);
                 chats.insert(id, entry);
             }
-            // Keep a selected conversation and activity received while the response was in flight.
+            // Keep conversations the user is reading or still needs to see, and any
+            // activity received while this response was in flight.
             for (auto it = m_chatData.cbegin(); it != m_chatData.cend(); ++it) {
-                if ((it.key() == m_chatId || it->observedOnly || it->activity > revision) && !chats.contains(it.key()))
+                if ((it.key() == m_chatId || it->observedOnly || it->activity > revision || m_unreadChats.contains(it.key()))
+                    && !chats.contains(it.key()))
                     chats.insert(it.key(), it.value());
             }
             m_chatData = std::move(chats);
@@ -464,12 +475,17 @@ void Backend::loadMessages(bool reportErrors) {
                 setError(rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages);
         } else {
             QJsonObject latest;
+            bool unreadChanged = false;
             for (const auto &value : results.toArray()) {
                 auto message = value.toObject();
                 const auto id = message.value("guid").toString();
                 if (id.isEmpty() || isReaction(message))
                     continue;
                 const auto existing = m_messageData.constFind(id);
+                if (existing == m_messageData.cend())
+                    confirmOutgoing(m_chatId, message);
+                unreadChanged |= observeIncoming(m_chatId, message,
+                    existing == m_messageData.cend() && createdAt(message) > m_unreadSince);
                 quint64 activity = 0;
                 if (existing != m_messageData.cend() && existing->activity > revision) {
                     applyFields(message, existing->data);
@@ -484,6 +500,8 @@ void Backend::loadMessages(bool reportErrors) {
             rebuildMessages();
             if (!latest.isEmpty())
                 receiveMessage(latest, m_chatId, revision);
+            if (unreadChanged)
+                rebuildChats();
         }
         if (std::exchange(m_reloadHistory, false))
             loadMessages();
@@ -525,49 +543,98 @@ void Backend::loadRecentMessages() {
             return;
 
         m_lastRecentSync = requestedAt;
-        for (const auto &message : messages.toArray())
-            receiveRoutedMessage(message.toObject(), revision);
+        for (const auto &value : messages.toArray()) {
+            const auto message = value.toObject();
+            receiveRoutedMessage(message, revision, createdAt(message) > m_unreadSince);
+        }
     });
 }
 
-void Backend::send(const QString &text) {
-    if (m_chatId.isEmpty() || m_sending || text.trimmed().isEmpty())
-        return;
-    m_sending = true;
-    emit sendingChanged();
+bool Backend::send(const QString &text) {
+    if (m_chatId.isEmpty() || text.trimmed().isEmpty())
+        return false;
+    const bool start = !sending();
+    m_outgoing.enqueue({m_chatId, QUuid::createUuid().toString(QUuid::WithoutBraces), text,
+                        QDateTime::currentMSecsSinceEpoch()});
     m_sendErrors.remove(m_chatId);
     setError(Error::None);
-    const auto payload = json({
-        {"chatGuid", m_chatId},
-        {"message", text},
-        {"method", "apple-script"},
-        {"tempGuid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
-    });
-    request(endpoint("/api/v1/message/text"), "POST", payload, "application/json", requestTimeout,
-            [this, chat = m_chatId](QNetworkReply *reply) {
-        m_sending = false;
+    rebuildMessages();
+    if (start) {
         emit sendingChanged();
+        sendNext();
+    }
+    return true;
+}
+
+void Backend::sendNext() {
+    if (m_outgoing.isEmpty() || m_outgoing.head().startedAt)
+        return;
+    auto &next = m_outgoing.head();
+    next.startedAt = QDateTime::currentMSecsSinceEpoch();
+    const auto payload = json({
+        {"chatGuid", next.chatId},
+        {"message", next.text},
+        {"method", "apple-script"},
+        {"tempGuid", next.tempId},
+    });
+    request(endpoint("/api/v1/message/text"), "POST", payload, "application/json", requestTimeout, [this](QNetworkReply *reply) {
+        const auto sent = m_outgoing.dequeue();
         const auto result = QJsonDocument::fromJson(reply->readAll()).object();
-        const auto message = result.value("data").toObject();
+        auto message = result.value("data").toObject();
         const bool hasMessage = !message.value("guid").toString().isEmpty();
         const int status = result.value("status").toInt();
         const bool ok = succeeded(reply) && !appError(result) && (hasMessage || (status >= 200 && status < 300));
-        if (!ok) {
+        if (ok && hasMessage) {
+            message.insert("isFromMe", true);
+            receiveMessage(message, sent.chatId, m_activity);
+        } else if (ok && !sent.confirmed) {
+            // Some compatible servers acknowledge the send without a message GUID.
+            m_acceptedOutgoing.append(sent);
+            while (m_acceptedOutgoing.size() > messageLimit)
+                m_acceptedOutgoing.removeFirst();
+            if (m_chatId == sent.chatId)
+                loadMessages(false);
+            loadRecentMessages();
+        } else if (!ok && !(sent.confirmed && !httpStatus(reply))) {
             const auto failure = rejected(reply) || status == 401 || status == 403 ? Error::Password : Error::Send;
-            m_sendErrors.insert(chat, failure);
-            if (m_chatId == chat)
+            m_sendErrors.insert(sent.chatId, failure);
+            if (m_chatId == sent.chatId)
                 setError(failure);
-        } else {
-            if (hasMessage) {
-                receiveMessage(message, chat, m_activity);
-            } else {
-                if (m_chatId == chat)
-                    loadMessages();
-                loadChats();
-            }
+            emit sendFailed(sent.chatId, sent.text);
         }
-        emit sendFinished(ok);
+        rebuildMessages();
+        if (sending())
+            sendNext();
+        else
+            emit sendingChanged();
     });
+}
+
+bool Backend::Outgoing::matches(const QString &chat, const QJsonObject &message) const {
+    if (chat != chatId || !startedAt || !message.value("isFromMe").toBool() || isReaction(message))
+        return false;
+    const auto tempGuid = message.value("tempGuid").toString();
+    if (!tempGuid.isEmpty())
+        return tempGuid == tempId;
+    const auto date = ::createdAt(message);
+    // Older servers omit tempGuid in live events. Only consider an echo very
+    // close to the active send, never a message still waiting in the queue.
+    return date >= startedAt - 10000 && date <= startedAt + requestTimeout
+        && message.value("text").toString() == text;
+}
+
+void Backend::confirmOutgoing(const QString &chat, const QJsonObject &message) {
+    for (auto it = m_acceptedOutgoing.begin(); it != m_acceptedOutgoing.end(); ++it) {
+        if (it->matches(chat, message)) {
+            m_acceptedOutgoing.erase(it);
+            return;
+        }
+    }
+    if (!m_outgoing.isEmpty()) {
+        auto &current = m_outgoing.head();
+        if (current.matches(chat, message))
+            current.confirmed = true;
+    }
 }
 
 QString Backend::contactName(const QString &address) const {
@@ -678,19 +745,24 @@ void Backend::rebuildChats() {
         return first.order != second.order ? first.order < second.order : a < b;
     });
     QVariantList chats;
+    auto otherSlots = std::max<qsizetype>(0, chatLimit - m_unreadChats.size());
     for (const auto &id : keys) {
         const auto entry = m_chatData.value(id);
-        if (chats.size() >= chatLimit) {
+        const bool unread = m_unreadChats.contains(id);
+        if (!unread && otherSlots == 0) {
             if (entry.observedOnly && id != m_chatId)
                 m_chatData.remove(id);
             continue;
         }
+        if (!unread)
+            --otherSlots;
         const QString service = id.section(';', 0, 0);
         chats.append(QVariantMap{
             {"id", id},
             {"title", chatName(entry.details)},
             {"preview", messageText(entry.latest)},
             {"service", service == "SMS" || service == "RCS" ? service : QString()},
+            {"unread", unread},
         });
     }
     if (m_chats != chats) {
@@ -718,21 +790,31 @@ void Backend::rebuildMessages() {
 
     const bool group = isGroupChat(m_chatData.value(m_chatId).details);
     QVariantList messages;
-    for (const auto &id : keys) {
-        const auto message = m_messageData.value(id).data;
+    const auto appendMessage = [&](const QJsonObject &message) {
         const auto text = messageText(message);
         if (text.isEmpty())
-            continue;
+            return;
         const bool mine = message.value("isFromMe").toBool();
         const auto date = createdAt(message);
         messages.append(QVariantMap{
-            {"id", id},
+            {"id", message.value("guid").toString()},
             {"text", text},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
         });
-    }
+    };
+    for (const auto &id : keys)
+        appendMessage(m_messageData.value(id).data);
+    const auto appendLocalEcho = [&](const Outgoing &message) {
+        if (message.chatId == m_chatId && !message.confirmed)
+            appendMessage({{"guid", message.tempId}, {"text", message.text},
+                           {"isFromMe", true}, {"dateCreated", message.createdAt}});
+    };
+    for (const auto &message : m_acceptedOutgoing)
+        appendLocalEcho(message);
+    for (const auto &message : m_outgoing)
+        appendLocalEcho(message);
     if (m_messages != messages) {
         m_messages = std::move(messages);
         emit messagesChanged();
@@ -753,7 +835,7 @@ QString Backend::resolveEventChat(const QString &id) const {
     return match.isEmpty() ? id : match;
 }
 
-void Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision) {
+void Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread) {
     auto destinations = message.value("chats").toArray();
     if (const auto id = message.value("chatGuid").toString(); !id.isEmpty())
         destinations.append(QJsonObject{{"guid", id}});
@@ -763,16 +845,23 @@ void Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision)
         const auto id = resolveEventChat(details.value("guid").toString());
         if (!id.isEmpty() && !delivered.contains(id)) {
             delivered.insert(id);
-            receiveMessage(message, id, revision, details);
+            receiveMessage(message, id, revision, details, mayMarkUnread);
         }
     }
 }
 
 void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
-                             const QJsonObject &details) {
+                             const QJsonObject &details, bool mayMarkUnread) {
     const auto id = message.value("guid").toString();
     if (id.isEmpty() || isReaction(message))
         return;
+
+    const auto existing = m_chatData.constFind(chatId);
+    const bool known = (existing != m_chatData.cend() && existing->latest.value("guid").toString() == id)
+        || (chatId == m_chatId && m_messageData.contains(id));
+    if (!known)
+        confirmOutgoing(chatId, message);
+    const bool unreadChanged = observeIncoming(chatId, message, mayMarkUnread && !known);
 
     // A REST reply that started before a live edit must keep the newer fields.
     auto fields = message;
@@ -805,12 +894,43 @@ void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, 
     if ((!sameMessage && newerMessage) || (sameMessage && chat->activity <= revision)) {
         auto merged = sameMessage ? chat->latest : QJsonObject{};
         applyFields(merged, fields);
-        if (merged == chat->latest)
+        if (merged != chat->latest) {
+            chat->latest = merged;
+            chat->activity = ++m_activity;
+            rebuildChats();
             return;
-        chat->latest = merged;
-        chat->activity = ++m_activity;
-        rebuildChats();
+        }
     }
+    if (unreadChanged)
+        rebuildChats();
+}
+
+bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message, bool mayMarkUnread) {
+    const auto id = message.value("guid").toString();
+    const auto mine = message.value("isFromMe");
+    if (id.isEmpty() || !mine.isBool() || mine.toBool() || isReaction(message))
+        return false;
+
+    // Both reconnect backfill and live events can report the same message.
+    const auto key = chatId + QChar::Null + id;
+    if (m_seenIncoming.contains(key))
+        return false;
+    m_seenIncoming.insert(key);
+    m_seenIncomingOrder.enqueue(key);
+    if (m_seenIncomingOrder.size() > seenIncomingLimit)
+        m_seenIncoming.remove(m_seenIncomingOrder.dequeue());
+
+    if (!mayMarkUnread || (chatId == m_chatId && m_recentSync.isActive())
+        || m_unreadChats.contains(chatId) || messageText(message).isEmpty())
+        return false;
+    m_unreadChats.insert(chatId);
+    return true;
+}
+
+void Backend::clearSelectedUnread() {
+    if (!m_recentSync.isActive() || !m_unreadChats.remove(m_chatId))
+        return;
+    rebuildChats();
 }
 
 void Backend::startFeed() {
@@ -863,7 +983,7 @@ void Backend::handleFeedPacket(const QByteArray &packet) {
         const auto event = QJsonDocument::fromJson(packet.mid(2)).array();
         if (event.size() < 2 || (event.first() != "new-message" && event.first() != "updated-message"))
             return;
-        receiveRoutedMessage(event.at(1).toObject(), m_activity);
+        receiveRoutedMessage(event.at(1).toObject(), m_activity, event.first() == "new-message");
     }
 }
 

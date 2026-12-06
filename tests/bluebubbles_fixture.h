@@ -81,6 +81,7 @@ public:
     int sends = 0;
     int pongs = 0;
     bool failSend = false;
+    bool deferSend = false;
 
     static QJsonObject message(const QString &id, const QString &text, qint64 time = 1700000009000LL) {
         return {{"guid", id}, {"text", text}, {"dateCreated", time}, {"isFromMe", false}};
@@ -96,11 +97,23 @@ public:
         publish(entry);
     }
 
-    void publish(const QJsonObject &entry) {
+    void publish(const QJsonObject &entry, const QString &event = "new-message") {
         Q_ASSERT(canPublish());
-        const auto packet = QJsonDocument(QJsonArray{"new-message", entry}).toJson(QJsonDocument::Compact);
+        const auto packet = QJsonDocument(QJsonArray{event, entry}).toJson(QJsonDocument::Compact);
         sendFrame(m_webSocket, "42" + packet);
         sendFrame(m_webSocket, "2");
+    }
+
+    void completeSend() {
+        Q_ASSERT(m_sendReply);
+        const QJsonObject entry{{"guid", QString("sent-%1").arg(sends)}, {"text", sent.value("message")},
+                                {"dateCreated", 1700000010000LL + sends}, {"isFromMe", true},
+                                {"tempGuid", sent.value("tempGuid")}};
+        if (failSend)
+            answer(m_sendReply, "{}", "500 Internal Server Error");
+        else
+            answerJson(m_sendReply, entry);
+        m_sendReply.clear();
     }
 
 private:
@@ -208,12 +221,9 @@ private:
         } else if (path == "/api/v1/message/text" && method == "POST") {
             ++sends;
             sent = QJsonDocument::fromJson(body).object();
-            const QJsonObject entry{{"guid", "sent"}, {"text", sent.value("message")},
-                                    {"dateCreated", 1700000010000LL}, {"isFromMe", true}};
-            if (failSend)
-                answer(socket, "{}", "500 Internal Server Error");
-            else
-                answer(socket, QJsonDocument(QJsonObject{{"status", 200}, {"data", entry}}).toJson());
+            m_sendReply = socket;
+            if (!deferSend)
+                completeSend();
         } else if (path == "/api/v1/contact/query" && method == "POST") {
             answerJson(socket, QJsonObject{{"data", contacts}});
         } else if (path == "/api/v1/ping") {
@@ -224,5 +234,6 @@ private:
     }
 
     QPointer<QTcpSocket> m_webSocket;
+    QPointer<QTcpSocket> m_sendReply;
     bool m_namespaceJoined = false;
 };

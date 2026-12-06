@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QQueue>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
@@ -36,7 +37,7 @@ public:
     QString chatTitle() const { return m_chatTitle; }
     QString error() const;
     bool loading() const { return m_chatId.isEmpty() ? m_loadingChats : m_loadingHistory; }
-    bool sending() const { return m_sending; }
+    bool sending() const { return !m_outgoing.isEmpty(); }
     bool configured() const { return !m_server.isEmpty(); }
     bool live() const { return m_live; }
 
@@ -45,7 +46,7 @@ public:
     Q_INVOKABLE void openChat(const QString &id);
     Q_INVOKABLE void closeChat();
     Q_INVOKABLE void refresh();
-    Q_INVOKABLE void send(const QString &text);
+    Q_INVOKABLE bool send(const QString &text);
     Q_INVOKABLE void retranslate();
 
 signals:
@@ -57,7 +58,7 @@ signals:
     void sendingChanged();
     void configuredChanged();
     void liveChanged();
-    void sendFinished(bool success);
+    void sendFailed(const QString &chatId, const QString &text);
 
 private:
     enum class Error { None, InvalidAddress, Chats, Password, Messages, Send };
@@ -72,6 +73,16 @@ private:
         QJsonObject data;
         quint64 activity = 0;
     };
+    struct Outgoing {
+        QString chatId;
+        QString tempId;
+        QString text;
+        qint64 createdAt;
+        qint64 startedAt = 0;
+        bool confirmed = false;
+
+        bool matches(const QString &chat, const QJsonObject &message) const;
+    };
 
     using ReplyHandler = std::function<void(QNetworkReply *)>;
     QNetworkReply *request(const QUrl &url, const QByteArray &method, const QByteArray &body,
@@ -84,11 +95,15 @@ private:
     void loadMessages(bool reportErrors = true);
     void loadRecentMessages();
     void refreshOpenView();
+    void sendNext();
+    void confirmOutgoing(const QString &chat, const QJsonObject &message);
     void rebuildChats();
     void rebuildMessages();
-    void receiveRoutedMessage(const QJsonObject &message, quint64 revision);
+    void receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread);
     void receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
-                        const QJsonObject &details = {});
+                        const QJsonObject &details = {}, bool mayMarkUnread = false);
+    bool observeIncoming(const QString &chatId, const QJsonObject &message, bool mayMarkUnread);
+    void clearSelectedUnread();
     QString resolveEventChat(const QString &id) const;
     QString chatName(const QJsonObject &chat) const;
     QString handleName(const QJsonObject &handle) const;
@@ -114,10 +129,16 @@ private:
     quint64 m_historyRevision = 0;
     quint64 m_activity = 0;
     qint64 m_lastRecentSync = 0;
+    qint64 m_unreadSince = 0;
     QHash<QString, Chat> m_chatData;
     QHash<QString, Message> m_messageData;
+    QQueue<Outgoing> m_outgoing;
+    QList<Outgoing> m_acceptedOutgoing;
     QHash<QString, QString> m_contacts;
     QHash<QString, Error> m_sendErrors;
+    QSet<QString> m_unreadChats;
+    QSet<QString> m_seenIncoming;
+    QQueue<QString> m_seenIncomingOrder;
     QVariantList m_chats;
     QVariantList m_messages;
     QString m_chatId;
@@ -130,7 +151,6 @@ private:
     bool m_loadingHistory = false;
     bool m_loadingRecent = false;
     bool m_reloadHistory = false;
-    bool m_sending = false;
     bool m_feedOpened = false;
     bool m_live = false;
 };

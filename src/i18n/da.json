@@ -1,7 +1,6 @@
 {
   "Attachment": "Vedhæftet fil",
   "BlueBubbles rejected the password.": "BlueBubbles afviste adgangskoden.",
-  "Close": "Luk",
   "Connect": "Forbind",
   "Connect to BlueBubbles": "Forbind til BlueBubbles",
   "Connecting…": "Forbinder…",
@@ -18,7 +17,9 @@
   "Enter a valid http:// or https:// server address.": "Indtast en gyldig serveradresse, der begynder med http:// eller https://.",
   "Enter the BlueBubbles password.": "Indtast adgangskoden til BlueBubbles.",
   "Find a conversation": "Find en samtale",
-  "Go back or close": "Gå tilbage eller luk",
+  "Go back or hide": "Gå tilbage eller skjul",
+  "Hide": "Skjul",
+  "Hide Visk": "Skjul Visk",
   "Invalid server address.": "Ugyldig serveradresse.",
   "Keep writing": "Behold kladder",
   "Keyboard shortcuts": "Tastaturgenveje",
@@ -32,10 +33,14 @@
   "No matching conversations": "Ingen matchende samtaler",
   "No messages yet": "Ingen beskeder endnu",
   "Password": "Adgangskode",
+  "Quit": "Afslut",
+  "Quit Visk": "Afslut Visk",
   "Refresh": "Opdater",
   "Send": "Send",
   "Send a message": "Send en besked",
-  "Sending…": "Sender…",
   "Server address": "Serveradresse",
-  "Unknown conversation": "Ukendt samtale"
+  "Show Visk": "Vis Visk",
+  "Toggle timestamps": "Vis eller skjul tidsstempler",
+  "Unknown conversation": "Ukendt samtale",
+  "Unread": "Ulæst"
 }

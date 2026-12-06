@@ -1,7 +1,6 @@
 {
   "Attachment": "Attachment",
   "BlueBubbles rejected the password.": "BlueBubbles rejected the password.",
-  "Close": "Close",
   "Connect": "Connect",
   "Connect to BlueBubbles": "Connect to BlueBubbles",
   "Connecting…": "Connecting…",
@@ -18,7 +17,9 @@
   "Enter a valid http:// or https:// server address.": "Enter a valid http:// or https:// server address.",
   "Enter the BlueBubbles password.": "Enter the BlueBubbles password.",
   "Find a conversation": "Find a conversation",
-  "Go back or close": "Go back or close",
+  "Go back or hide": "Go back or hide",
+  "Hide": "Hide",
+  "Hide Visk": "Hide Visk",
   "Invalid server address.": "Invalid server address.",
   "Keep writing": "Keep writing",
   "Keyboard shortcuts": "Keyboard shortcuts",
@@ -32,10 +33,14 @@
   "No matching conversations": "No matching conversations",
   "No messages yet": "No messages yet",
   "Password": "Password",
+  "Quit": "Quit",
+  "Quit Visk": "Quit Visk",
   "Refresh": "Refresh",
   "Send": "Send",
   "Send a message": "Send a message",
-  "Sending…": "Sending…",
   "Server address": "Server address",
-  "Unknown conversation": "Unknown conversation"
+  "Show Visk": "Show Visk",
+  "Toggle timestamps": "Toggle timestamps",
+  "Unknown conversation": "Unknown conversation",
+  "Unread": "Unread"
 }

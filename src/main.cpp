@@ -1,8 +1,8 @@
 #include <LayerShellQt/Window>
 
+#include <QApplication>
 #include <QByteArrayView>
 #include <QDebug>
-#include <QGuiApplication>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QKeySequence>
@@ -16,6 +16,7 @@
 
 #include "backend.h"
 #include "connectionsettings.h"
+#include "desktopcontrols.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -56,7 +57,7 @@ int main(int argc, char *argv[]) {
     if (argc == 2 && QByteArrayView(argv[1]) == "--import-environment")
         return importEnvironment(argc, argv);
 
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     app.setApplicationName("visk");
     app.setApplicationVersion("0.1.0");
 
@@ -64,7 +65,22 @@ int main(int argc, char *argv[]) {
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
     app.setDesktopFileName("visk");
-    app.setWindowIcon(QIcon::fromTheme("visk", QIcon(":/visk.svg")));
+    const auto icon = QIcon::fromTheme("visk", QIcon(":/visk.svg"));
+    app.setWindowIcon(icon);
+    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
+    DesktopControls desktop;
+    if (shot.isEmpty()) {
+        switch (desktop.start(app.arguments().contains("--toggle"))) {
+        case DesktopControls::Startup::Forwarded:
+            return 0;
+        case DesktopControls::Startup::Failed:
+            qCritical("Unable to activate the running Visk instance.");
+            return 1;
+        case DesktopControls::Startup::Primary:
+            break;
+        }
+        app.setQuitOnLastWindowClosed(false);
+    }
 
     QQuickStyle::setStyle("Material");
 
@@ -72,6 +88,7 @@ int main(int argc, char *argv[]) {
     // re-evaluated when the Omarchy language changes.
     Translator translator;
     app.installTranslator(&translator);
+    QObject::connect(&translator, &Translator::changed, &desktop, &DesktopControls::retranslate);
 
     Theme theme;
     Backend backend;
@@ -98,7 +115,6 @@ int main(int argc, char *argv[]) {
     QObject::connect(window, &QWindow::activeChanged, &backend, updateActivity);
     QObject::connect(window, &QWindow::visibleChanged, &backend, updateActivity);
 
-    const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
     if (QGuiApplication::platformName().startsWith("wayland")) {
         auto *layer = LayerShellQt::Window::get(window);
         layer->setScope("visk");
@@ -125,6 +141,8 @@ int main(int argc, char *argv[]) {
             backend.openConnection(fixture.toString(), "demo");
     }
     window->show();
+    if (shot.isEmpty())
+        desktop.attach(window, icon);
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

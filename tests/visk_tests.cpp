@@ -212,6 +212,84 @@ private slots:
         QTRY_COMPARE(server.pongs, 2);
     }
 
+    void backendTracksUnreadWhileHidden() {
+        BlueBubblesFixture server;
+        const QString other = "iMessage;-;unread@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(other, "Other"));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        backend.setWindowActive(true);
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && backend.chats().size() == 2);
+        const auto unread = [&] { return chatRow(backend, other).value("unread").toBool(); };
+        QVERIFY(!unread());
+        backend.openChat(BlueBubblesFixture::chatId);
+        auto entry = BlueBubblesFixture::message("unread", "New message", QDateTime::currentMSecsSinceEpoch());
+        entry.insert("chatGuid", other);
+        server.publish(entry);
+        QTRY_VERIFY(unread());
+
+        backend.openChat(other);
+        QTRY_VERIFY(!unread());
+        backend.setWindowActive(false);
+        entry.insert("guid", "received-hidden");
+        server.publish(entry);
+        QTRY_VERIFY(unread());
+        backend.setWindowActive(true);
+        QTRY_VERIFY(!unread());
+
+        backend.setWindowActive(false);
+        server.publish(entry); // Replaying the same message must not restore its dot.
+        QTRY_COMPARE(server.pongs, 3);
+        QVERIFY(!unread());
+        entry.insert("guid", "updated-while-hidden");
+        server.publish(entry, "updated-message");
+        QTRY_COMPARE(server.pongs, 4);
+        QVERIFY(!unread());
+        entry.insert("guid", "sent-elsewhere");
+        entry.insert("isFromMe", true);
+        server.publish(entry);
+        QTRY_COMPARE(server.pongs, 5);
+        QVERIFY(!unread());
+    }
+
+    void backendSendsOptimisticallyAndReplacesTheLiveEcho() {
+        BlueBubblesFixture server;
+        server.deferSend = true;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && backend.chats().size() == 1);
+        const QString id = BlueBubblesFixture::chatId;
+        backend.openChat(id);
+        QTRY_VERIFY(!backend.loading() && backend.messages().size() == 1);
+
+        QVERIFY(backend.send("First"));
+        QCOMPARE(backend.messages().last().toMap().value("text").toString(), QString("First"));
+        QVERIFY(backend.send("Second"));
+        QCOMPARE(backend.messages().last().toMap().value("text").toString(), QString("Second"));
+        QTRY_COMPARE(server.sends, 1);
+        QCOMPARE(backend.messages().size(), 3);
+
+        auto echo = BlueBubblesFixture::message("sent-1", "First", 1700000010001LL);
+        echo.insert("chatGuid", id);
+        echo.insert("isFromMe", true);
+        echo.insert("tempGuid", server.sent.value("tempGuid"));
+        server.publish(echo);
+        QTRY_COMPARE(server.pongs, 1);
+        QCOMPARE(backend.messages().size(), 3);
+        QCOMPARE(backend.messages().at(1).toMap().value("id").toString(), QString("sent-1"));
+
+        server.completeSend();
+        QTRY_COMPARE(server.sends, 2);
+        QCOMPARE(server.sent.value("message").toString(), QString("Second"));
+        server.completeSend();
+        QTRY_VERIFY(!backend.sending());
+        QCOMPARE(backend.messages().size(), 3);
+        QCOMPARE(backend.messages().last().toMap().value("id").toString(), QString("sent-2"));
+    }
+
     void backendResolvesContactNamesWithoutChatParticipants() {
         BlueBubblesFixture server;
         const QString phone = "+12025550110";
@@ -691,15 +769,29 @@ private slots:
         auto *composer = item(window->contentItem(), "composer");
         QVERIFY(composer && composer->isVisible());
         QTRY_VERIFY(composer->hasActiveFocus());
+        const auto timestampVisible = [&] {
+            const auto *timestamp = item(window->contentItem(), "messageTimestamp");
+            return timestamp && timestamp->isVisible();
+        };
+        QTRY_VERIFY(timestampVisible());
+        QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(!timestampVisible());
+        QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(timestampVisible());
 
         server.failSend = true;
+        server.deferSend = true;
         for (const char key : QByteArray("Test"))
             QTest::keyClick(window, key);
         QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(composer->property("text").toString(), QString());
         QTRY_COMPARE(server.sends, 1);
+        QVERIFY(backend.sending());
+        server.completeSend();
         QTRY_VERIFY(!backend.sending());
         QCOMPARE(composer->property("text").toString(), QString("Test"));
         server.failSend = false;
+        server.deferSend = false;
         QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
         QTest::keyClick(window, 'x');
         QTest::keyClick(window, Qt::Key_Return);
@@ -707,6 +799,18 @@ private slots:
         QCOMPARE(server.sent.value("message").toString(), QString("Test\nx"));
         QCOMPARE(server.sent.value("chatGuid").toString(), QString(BlueBubblesFixture::chatId));
         QTRY_COMPARE(composer->property("text").toString(), QString());
+
+        for (const char key : QByteArray("Draft"))
+            QTest::keyClick(window, key);
+        auto *hide = item(window->contentItem(), "hideButton");
+        QVERIFY(hide && hide->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          hide->mapToScene(QPointF(hide->width() / 2, hide->height() / 2)).toPoint());
+        QTRY_VERIFY(!window->isVisible() && backend.live());
+        window->show();
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QCOMPARE(composer->property("text").toString(), QString("Draft"));
 
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);

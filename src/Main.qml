@@ -32,14 +32,13 @@ ApplicationWindow {
     readonly property color tint: blend(theme.accent, 0.18)
     readonly property bool inChat: backend.chatId !== "" && !setupVisible
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
-    readonly property bool popupOpen: help.opened || discardDialog.opened
+    readonly property bool popupOpen: help.visible || discardDialog.visible
     property bool editingConnection: false
-    property bool discardApproved: false
+    property bool quitting: false
+    property bool showTimestamps: true
     property var drafts: Object.create(null)
     property string lastDraftChat: ""
     property string displayedChat: ""
-    property string submittedChat: ""
-    property string submittedText: ""
 
     function blend(color, opacity) {
         const base = theme.background
@@ -49,6 +48,8 @@ ApplicationWindow {
     }
 
     function focusPage() {
+        if (!win.visible || win.popupOpen)
+            return
         if (win.inChat)
             composer.forceActiveFocus()
         else if (win.setupVisible)
@@ -76,11 +77,9 @@ ApplicationWindow {
     }
 
     function sendDraft() {
-        if (!win.inChat || backend.sending || !composer.text.trim())
-            return
-        win.submittedChat = backend.chatId
-        win.submittedText = composer.text
-        backend.send(composer.text)
+        const text = composer.text
+        if (win.inChat && text.trim() && backend.send(text))
+            composer.clear()
     }
 
     function acceptSetup() {
@@ -92,18 +91,39 @@ ApplicationWindow {
         return Object.keys(win.drafts).some(id => win.drafts[id].trim() !== "")
     }
 
-    onClosing: function(event) {
-        if (backend.sending) {
-            event.accepted = false
+    function quitApp() {
+        win.quitting = true
+        Qt.quit()
+    }
+
+    function requestQuit() {
+        if (backend.sending || win.quitting)
+            return
+        if (!win.hasDrafts()) {
+            win.quitApp()
             return
         }
-        if (!win.discardApproved && win.hasDrafts()) {
+        help.close()
+        win.show()
+        win.requestActivate()
+        discardDialog.open()
+    }
+
+    onClosing: function(event) {
+        if (!win.quitting) {
             event.accepted = false
-            discardDialog.open()
+            win.hide()
         }
     }
 
-    onVisibleChanged: if (visible) Qt.callLater(win.focusPage)
+    onVisibleChanged: {
+        if (visible) {
+            Qt.callLater(win.focusPage)
+        } else {
+            help.close()
+            discardDialog.close()
+        }
+    }
     onInChatChanged: Qt.callLater(win.focusPage)
     onSetupVisibleChanged: Qt.callLater(win.focusPage)
 
@@ -118,14 +138,17 @@ ApplicationWindow {
             messageList.positionViewAtBeginning()
         }
 
-        function onSendFinished(success) {
-            if (success && win.drafts[win.submittedChat] === win.submittedText) {
-                delete win.drafts[win.submittedChat]
-                if (win.submittedChat === backend.chatId)
-                    composer.clear()
+        function onSendFailed(chatId, text) {
+            const draft = win.drafts[chatId] || ""
+            const restored = draft ? text + "\n" + draft : text
+            if (chatId === backend.chatId) {
+                const cursor = composer.cursorPosition
+                composer.text = restored
+                composer.cursorPosition = restored.length - draft.length + cursor
+            } else {
+                win.drafts[chatId] = restored
+                win.lastDraftChat = chatId
             }
-            win.submittedChat = ""
-            win.submittedText = ""
         }
     }
 
@@ -140,8 +163,9 @@ ApplicationWindow {
 
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Ctrl+Q"; enabled: !win.popupOpen; onActivated: win.close() }
-    Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+Q"; enabled: !win.popupOpen; onActivated: win.requestQuit() }
+    Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.hide() }
+    Shortcut { sequence: "Ctrl+T"; enabled: !win.popupOpen; onActivated: win.showTimestamps = !win.showTimestamps }
     Shortcut {
         sequence: "Ctrl+K"
         enabled: backend.configured && !win.popupOpen
@@ -154,12 +178,15 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Escape"
-        enabled: !win.popupOpen
         onActivated: {
-            if (win.inChat || (win.editingConnection && backend.configured))
+            if (discardDialog.visible)
+                discardDialog.close()
+            else if (help.visible)
+                help.close()
+            else if (win.inChat || (win.editingConnection && backend.configured))
                 win.showList()
             else
-                win.close()
+                win.hide()
         }
     }
 
@@ -310,11 +337,11 @@ ApplicationWindow {
             }
 
             Action {
+                objectName: "hideButton"
                 text: "×"
-                description: qsTr("Close")
-                enabled: !backend.sending
+                description: qsTr("Hide")
                 iconSize: win.textSize + 8
-                onClicked: win.close()
+                onClicked: win.hide()
             }
         }
 
@@ -441,6 +468,7 @@ ApplicationWindow {
                             required property var modelData
                             required property int index
                             readonly property string service: modelData.service || ""
+                            readonly property bool unread: modelData.unread === true
                             width: chatList.width
                             height: 54
                             leftPadding: 12
@@ -448,7 +476,7 @@ ApplicationWindow {
                             hoverEnabled: true
                             focusPolicy: Qt.ClickFocus
                             Accessible.name: modelData.title
-                            Accessible.description: service
+                            Accessible.description: [service, unread ? qsTr("Unread") : ""].filter(Boolean).join(" · ")
                             onClicked: {
                                 chatList.currentIndex = index
                                 win.showChat(modelData.id)
@@ -489,6 +517,15 @@ ApplicationWindow {
                                     text: chatRow.service
                                     color: win.quiet
                                     font.pixelSize: Math.max(10, win.textSize - 2)
+                                }
+
+                                Rectangle {
+                                    objectName: "unreadDot"
+                                    visible: chatRow.unread
+                                    Layout.preferredHeight: 6
+                                    Layout.preferredWidth: 6
+                                    radius: 3
+                                    color: theme.accent
                                 }
 
                                 Ink {
@@ -581,6 +618,7 @@ ApplicationWindow {
                                 }
 
                                 Ink {
+                                    objectName: "messageTimestamp"
                                     width: parent.width
                                     elide: Text.ElideRight
                                     text: {
@@ -589,7 +627,7 @@ ApplicationWindow {
                                                ? time.toLocaleTimeString(Qt.locale(translator.language), Locale.ShortFormat)
                                                : ""
                                     }
-                                    visible: text !== ""
+                                    visible: win.showTimestamps && text !== ""
                                     color: win.quiet
                                     font.pixelSize: Math.max(10, win.textSize - 2)
                                     horizontalAlignment: messageRow.outgoing ? Text.AlignRight : Text.AlignLeft
@@ -646,7 +684,6 @@ ApplicationWindow {
                                 Accessible.name: hint
                                 color: theme.foreground
                                 selectByMouse: true
-                                readOnly: backend.sending && win.submittedChat === backend.chatId
                                 background: null
 
                                 Ink {
@@ -685,10 +722,10 @@ ApplicationWindow {
                             Layout.preferredWidth: 42
                             Layout.alignment: Qt.AlignBottom
                             filled: true
-                            text: backend.sending ? "…" : "↑"
-                            description: backend.sending ? qsTr("Sending…") : qsTr("Send")
+                            text: "↑"
+                            description: qsTr("Send")
                             iconSize: win.textSize + 7
-                            enabled: !backend.sending && composer.text.trim() !== ""
+                            enabled: composer.text.trim() !== ""
                             onClicked: win.sendDraft()
                         }
                     }
@@ -716,6 +753,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 16
+        onClosed: Qt.callLater(win.focusPage)
         Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
         background: Rectangle {
             color: theme.background
@@ -742,7 +780,10 @@ ApplicationWindow {
                     { key: "Shift+Enter", label: qsTr("New line") },
                     { key: "Ctrl+K", label: qsTr("Find a conversation") },
                     { key: "Ctrl+R", label: qsTr("Refresh") },
-                    { key: "Esc", label: qsTr("Go back or close") }
+                    { key: "Ctrl+T", label: qsTr("Toggle timestamps") },
+                    { key: "Esc", label: qsTr("Go back or hide") },
+                    { key: "Ctrl+W", label: qsTr("Hide") },
+                    { key: "Ctrl+Q", label: qsTr("Quit") }
                 ]
                 delegate: RowLayout {
                     id: helpRow
@@ -777,7 +818,7 @@ ApplicationWindow {
         Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
         onOpened: keepDraft.forceActiveFocus()
         onClosed: {
-            if (win.discardApproved)
+            if (win.quitting || !win.visible)
                 return
             if (!win.inChat) {
                 const last = win.drafts[win.lastDraftChat]
@@ -817,10 +858,7 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 Action {
                     text: qsTr("Discard")
-                    onClicked: {
-                        win.discardApproved = true
-                        win.close()
-                    }
+                    onClicked: win.quitApp()
                 }
                 Action {
                     id: keepDraft

@@ -1,7 +1,6 @@
 {
   "Attachment": "مرفق",
   "BlueBubbles rejected the password.": "رفض BlueBubbles كلمة المرور.",
-  "Close": "إغلاق",
   "Connect": "اتصال",
   "Connect to BlueBubbles": "الاتصال بـ BlueBubbles",
   "Connecting…": "جارٍ الاتصال…",
@@ -18,7 +17,9 @@
   "Enter a valid http:// or https:// server address.": "أدخل عنوان خادم صالحًا يبدأ بـ http:// أو https://.",
   "Enter the BlueBubbles password.": "أدخل كلمة مرور BlueBubbles.",
   "Find a conversation": "ابحث عن محادثة",
-  "Go back or close": "رجوع أو إغلاق",
+  "Go back or hide": "رجوع أو إخفاء",
+  "Hide": "إخفاء",
+  "Hide Visk": "إخفاء Visk",
   "Invalid server address.": "عنوان الخادم غير صالح.",
   "Keep writing": "الاحتفاظ بالمسودات",
   "Keyboard shortcuts": "اختصارات لوحة المفاتيح",
@@ -32,10 +33,14 @@
   "No matching conversations": "لا توجد محادثات مطابقة",
   "No messages yet": "لا توجد رسائل بعد",
   "Password": "كلمة المرور",
+  "Quit": "إنهاء",
+  "Quit Visk": "إنهاء Visk",
   "Refresh": "تحديث",
   "Send": "إرسال",
   "Send a message": "إرسال رسالة",
-  "Sending…": "جارٍ الإرسال…",
   "Server address": "عنوان الخادم",
-  "Unknown conversation": "محادثة مجهولة"
+  "Show Visk": "إظهار Visk",
+  "Toggle timestamps": "إظهار أوقات الرسائل أو إخفاؤها",
+  "Unknown conversation": "محادثة مجهولة",
+  "Unread": "غير مقروءة"
 }
