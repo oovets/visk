@@ -93,6 +93,8 @@
   "Replying to %1": "Svar til %1",
   "Resize window": "Tilpas vinduets størrelse",
   "Run visk-telegram login in a terminal, then select Connect here.": "Kør visk-telegram login i en terminal, og vælg derefter Forbind her.",
+  "Run the login command in Terminal, then select Connect here.": "Kør loginkommandoen i Terminal, og vælg derefter Forbind her.",
+  "Copy login command": "Kopiér loginkommando",
   "Save": "Gem",
   "Search and commands": "Søg og kommandoer",
   "Search or run a command": "Søg eller kør en kommando",

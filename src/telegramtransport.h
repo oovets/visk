@@ -19,6 +19,7 @@ public:
     explicit TelegramTransport(QString executable, QObject *parent = nullptr);
     ~TelegramTransport() override;
 
+    static QString bundledExecutable();
     void start();
     void stop();
     bool running() const { return m_running || m_startQueued; }

@@ -1,10 +1,12 @@
 #include "backend.h"
 #include "messagelinks.h"
 
+#include <QClipboard>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -496,6 +498,12 @@ void Backend::connectTelegram() {
     m_telegramError.clear();
     emit telegramChanged();
     m_telegram.start();
+}
+
+void Backend::copyTelegramLoginCommand() const {
+    auto executable = TelegramTransport::bundledExecutable();
+    executable.replace(u'\'', QStringLiteral("'\\''"));
+    QGuiApplication::clipboard()->setText(u'\'' + executable + QStringLiteral("' login"));
 }
 
 void Backend::disconnectTelegram() {

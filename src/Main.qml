@@ -69,6 +69,13 @@ ApplicationWindow {
                        base.b * (1 - opacity) + color.b * opacity, 1)
     }
 
+    function shortcutLabel(key) {
+        return Qt.platform.os === "osx" ? key.replace("Ctrl+", "⌘").replace("Alt+", "⌥").replace("Shift+", "⇧") : key
+    }
+
+    // Command plus an arrow already moves the caret in the macOS composer.
+    readonly property string resizeModifiers: Qt.platform.os === "osx" ? "Ctrl+Alt+" : "Ctrl+"
+
     // One or two letters for a conversation's avatar; a number or symbol gets "#".
     function initials(title) {
         const words = (title || "").trim().split(/\s+/).filter(word => word.length > 0)
@@ -533,8 +540,8 @@ ApplicationWindow {
         enabled: !win.popupOpen
         onActivated: backend.showAvatars = !backend.showAvatars
     }
-    Shortcut { sequence: "Ctrl+Up"; enabled: !win.popupOpen; onActivated: win.resizeWindow(1) }
-    Shortcut { sequence: "Ctrl+Down"; enabled: !win.popupOpen; onActivated: win.resizeWindow(-1) }
+    Shortcut { sequence: win.resizeModifiers + "Up"; enabled: !win.popupOpen; onActivated: win.resizeWindow(1) }
+    Shortcut { sequence: win.resizeModifiers + "Down"; enabled: !win.popupOpen; onActivated: win.resizeWindow(-1) }
     Shortcut {
         sequence: "Ctrl+D"
         enabled: !win.popupOpen && (win.inChat || win.choosingSplit)
@@ -2769,8 +2776,19 @@ ApplicationWindow {
                 visible: connectionDialog.showingTelegram && !backend.telegramConnected && !backend.telegramConnecting
                 Layout.fillWidth: true
                 color: win.quiet
-                text: qsTr("Run visk-telegram login in a terminal, then select Connect here.")
+                text: Qt.platform.os === "osx"
+                      ? qsTr("Run the login command in Terminal, then select Connect here.")
+                      : qsTr("Run visk-telegram login in a terminal, then select Connect here.")
                 wrapMode: Text.Wrap
+            }
+
+            Action {
+                objectName: "telegramCopyLoginCommand"
+                visible: Qt.platform.os === "osx" && connectionDialog.showingTelegram
+                         && !backend.telegramConnected && !backend.telegramConnecting
+                Layout.fillWidth: true
+                text: qsTr("Copy login command")
+                onClicked: backend.copyTelegramLoginCommand()
             }
 
             RowLayout {
@@ -3054,7 +3072,7 @@ ApplicationWindow {
 
                         Ink {
                             visible: text !== ""
-                            text: paletteRow.modelData.key || ""
+                            text: win.shortcutLabel(paletteRow.modelData.key || "")
                             color: win.quiet
                             font.pixelSize: Math.max(10, win.textSize - 2)
                         }
@@ -3122,7 +3140,7 @@ ApplicationWindow {
                     { key: "Ctrl+K", label: qsTr("Search and commands") },
                     { key: "Ctrl+F", label: qsTr("Find a conversation") },
                     { key: "F2", label: qsTr("Edit contact alias") },
-                    { key: "Ctrl+↑ / ↓", label: qsTr("Resize window") },
+                    { key: win.resizeModifiers + "↑ / ↓", label: qsTr("Resize window") },
                     { key: "Ctrl+D", label: qsTr("Split view") },
                     { key: "Ctrl+R", label: qsTr("Toggle reactions") },
                     { key: "Ctrl+Shift+A", label: qsTr("Toggle avatars") },
@@ -3140,7 +3158,7 @@ ApplicationWindow {
 
                     Ink {
                         Layout.preferredWidth: 92
-                        text: helpRow.modelData.key
+                        text: win.shortcutLabel(helpRow.modelData.key)
                         color: theme.accent
                         font.weight: Font.DemiBold
                     }

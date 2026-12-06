@@ -81,6 +81,7 @@ public:
     std::function<void()> fetchFullImage(const QString &id, std::function<void(QByteArray)> finished);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
     Q_INVOKABLE void connectTelegram();
+    Q_INVOKABLE void copyTelegramLoginCommand() const;
     Q_INVOKABLE void disconnectTelegram();
     Q_INVOKABLE void openChat(const QString &id);
     Q_INVOKABLE QString contactAlias(const QString &chatId) const;

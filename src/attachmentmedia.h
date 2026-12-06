@@ -71,7 +71,6 @@ private:
     quint64 fetch(const QString &id, Waiter done);
     void forget(const QString &id, quint64 token);
     void downloaded(const QString &id, bool ok);
-    void probed(const QString &id, bool ok, bool hasVideo);
     void finish(const QString &id, bool ok);
     void evict();
     void reset();

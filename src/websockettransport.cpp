@@ -12,10 +12,36 @@ namespace {
 constexpr guint64 maxPayload = 16 * 1024 * 1024;
 constexpr int handshakeTimeout = 15000;
 
+std::shared_ptr<QTimer> pumpGlibContext() {
+#ifdef Q_OS_MACOS
+    // Cocoa doesn't dispatch the default GLib context. Share a pump for as long
+    // as a handshake or socket needs it, keeping all callbacks on the Qt thread.
+    static std::weak_ptr<QTimer> active;
+    if (auto pump = active.lock())
+        return pump;
+
+    auto pump = std::shared_ptr<QTimer>(new QTimer, [](QTimer *timer) {
+        timer->stop();
+        timer->deleteLater();
+    });
+    QObject::connect(pump.get(), &QTimer::timeout, pump.get(), [] {
+        // Bound each tick's work so a busy connection yields to the UI.
+        for (int i = 0; i < 16 && g_main_context_iteration(nullptr, FALSE); ++i) {}
+    });
+    pump->start(25);
+    active = pump;
+    return pump;
+#else
+    // Omarchy's Qt event dispatcher already pumps GLib.
+    return {};
+#endif
+}
+
 struct Handshake {
     QPointer<WebSocketTransport> owner;
     quint64 generation;
     SoupMessage *request;
+    std::shared_ptr<QTimer> pump;
 
     ~Handshake() { g_object_unref(request); }
 };
@@ -25,12 +51,18 @@ void closeSocket(SoupWebsocketConnection *socket) {
         soup_websocket_connection_close(socket, SOUP_WEBSOCKET_CLOSE_NORMAL, nullptr);
 }
 
-void releaseSocketAfterDispatch(SoupWebsocketConnection *socket) {
+void releaseSocketAfterDispatch(SoupWebsocketConnection *socket, std::shared_ptr<QTimer> pump) {
     // A packet handler may close the socket while libsoup is still reading it.
     // Keep our reference until the current GLib dispatch has unwound.
+    struct DeferredRelease {
+        SoupWebsocketConnection *socket;
+        std::shared_ptr<QTimer> pump;
+        ~DeferredRelease() { g_object_unref(socket); }
+    };
     auto *release = g_idle_source_new();
     g_source_set_callback(release, +[](gpointer) -> gboolean { return G_SOURCE_REMOVE; },
-                          socket, g_object_unref);
+                          new DeferredRelease{socket, std::move(pump)},
+                          +[](gpointer data) { delete static_cast<DeferredRelease *>(data); });
     g_source_attach(release, g_main_context_get_thread_default());
     g_source_unref(release);
 }
@@ -43,6 +75,7 @@ struct WebSocketTransport::State {
     GCancellable *pending = nullptr;
     quint64 generation = 0;
     QTimer timeout;
+    std::shared_ptr<QTimer> pump;
 
     ~State() { g_object_unref(session); }
 };
@@ -88,8 +121,7 @@ void WebSocketTransport::open(const QUrl &url) {
 
     m_state->pending = g_cancellable_new();
     m_state->timeout.start();
-    auto *context = new Handshake{this, m_state->generation, request};
-    // Omarchy's Qt event dispatcher runs the thread's GLib main context.
+    auto *context = new Handshake{this, m_state->generation, request, pumpGlibContext()};
     soup_session_websocket_connect_async(m_state->session, request, nullptr, nullptr, G_PRIORITY_DEFAULT,
         m_state->pending, +[](GObject *source, GAsyncResult *result, gpointer data) {
             std::unique_ptr<Handshake> context(static_cast<Handshake *>(data));
@@ -113,6 +145,7 @@ void WebSocketTransport::open(const QUrl &url) {
             }
 
             state.socket = socket;
+            state.pump = std::move(context->pump);
             soup_websocket_connection_set_max_incoming_payload_size(socket, maxPayload);
             soup_websocket_connection_set_max_total_message_size(socket, maxPayload);
             g_signal_connect(socket, "message",
@@ -143,7 +176,7 @@ void WebSocketTransport::close() {
     if (auto *socket = std::exchange(m_state->socket, nullptr)) {
         g_signal_handlers_disconnect_by_data(socket, this);
         closeSocket(socket);
-        releaseSocketAfterDispatch(socket);
+        releaseSocketAfterDispatch(socket, std::move(m_state->pump));
     }
 }
 

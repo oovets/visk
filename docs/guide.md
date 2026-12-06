@@ -4,6 +4,8 @@
 
 ## Install
 
+### Arch Linux and Omarchy
+
 Download the x86-64 package from [GitHub Releases](https://github.com/oovets/visk/releases/latest).
 For Visk 0.3.0, run this from your downloads directory.
 
@@ -27,9 +29,29 @@ bin/build
 cmake --install build --prefix "$HOME/.local"
 ```
 
-Open **Visk** from your app launcher or run `~/.local/bin/visk`. For a source
-installation, use `~/.local/bin/` before the commands below if that directory
-is missing from your `PATH`.
+Open **Visk** from your app launcher or run `~/.local/bin/visk`. If `~/.local/bin`
+is missing from your `PATH`, use the full path when running Visk commands.
+
+### macOS
+
+Build the macOS app with [Homebrew](https://brew.sh/) and the Xcode Command Line
+Tools. If the tools are missing, install them with `xcode-select --install`.
+
+```sh
+brew install cmake go pkgconf qtbase qtdeclarative qtmultimedia qtsvg libyaml libsoup ffmpeg
+
+git clone https://github.com/oovets/visk.git
+cd visk
+bin/build
+cmake --install build --prefix "$HOME/Applications"
+open "$HOME/Applications/Visk.app"
+```
+
+After installation, you can also open **Visk** from the `Applications` folder
+in your home folder in Finder. The app uses the installed Homebrew libraries.
+The macOS build has been tested on Apple Silicon.
+
+### Build without Telegram
 
 The default build uses Go to build the Telegram helper. To build for iMessage
 only, run `cmake -S . -B build -DVISK_ENABLE_TELEGRAM=OFF` before `bin/build`.
@@ -41,16 +63,21 @@ Connect either service during setup. To add or change a connection later, click
 
 ### iMessage via BlueBubbles
 
-Visk connects to a running BlueBubbles server on macOS.
+Visk connects to a running BlueBubbles server. The server can run on the same
+Mac as Visk or on another reachable Mac.
 [BlueBubbles server setup](https://bluebubbles.app/install/#server-installation)
 
 Enter the server URL and password on the setup screen. Choose **BlueBubbles**
 in **Connection settings** to reopen this screen. Visk saves the password in
-your desktop keyring.
+your desktop keyring on Linux or your login Keychain on macOS.
 
 If your `imessage-tui` setup already exports `BB_SERVER_URL` and `BB_PASSWORD`,
-run `visk --import-environment` once to save them. The import needs
-a keyring that supports Secret Service.
+run `visk --import-environment` on Linux or the command below on macOS to save
+them. On Linux, the import needs a keyring that supports Secret Service.
+
+```sh
+"$HOME/Applications/Visk.app/Contents/MacOS/Visk" --import-environment
+```
 
 Sending inline iMessage replies requires the BlueBubbles Private API.
 [Private API features](https://docs.bluebubbles.app/client#private-api-features)
@@ -58,17 +85,25 @@ Sending inline iMessage replies requires the BlueBubbles Private API.
 ### Telegram
 
 Choose **Telegram** during setup or in **Connection settings**. If you have an
-`imessage-tui` session in the same desktop keyring, select **Connect** to reuse it.
-To sign in to a new session, run the login command in a terminal.
+`imessage-tui` session in the same keyring or Keychain, select **Connect** to
+reuse it. To sign in to a new session, run the login command in a terminal.
+On Linux, use the following command.
 
 ```sh
 visk-telegram login
 ```
 
+On macOS, select **Copy login command** in Visk and paste it into Terminal.
+For the installation above, the command is the following.
+
+```sh
+"$HOME/Applications/Visk.app/Contents/MacOS/visk-telegram" login
+```
+
 In the Telegram mobile app, open **Settings → Devices → Link Desktop Device**
 and scan the QR code. Add `--phone` to sign in with a phone number and code.
-Visk saves the new session in your desktop keyring. Select **Connect** in Visk
-when sign-in is complete.
+Visk saves the new session in your desktop keyring on Linux or your Keychain on
+macOS. Select **Connect** in Visk when sign-in is complete.
 
 The login command reads the API ID and hash from an existing session or from
 `BB_TELEGRAM_API_ID` and `BB_TELEGRAM_API_HASH` or `TG_API_ID` and `TG_API_HASH`.
@@ -76,6 +111,8 @@ It prompts you for any credentials it needs. Get your API ID and hash under
 **API development tools**. [Telegram API setup](https://core.telegram.org/api/obtaining_api_id)
 
 ## Using Visk
+
+On macOS, use **Command (⌘)** for shortcuts shown with **Ctrl**.
 
 - Press **Ctrl+F** to find conversations by name. Visk uses contact names from
   BlueBubbles when available, and a dot marks chats with unread messages.
@@ -88,8 +125,8 @@ It prompts you for any credentials it needs. Get your API ID and hash under
 - Use the filters above the conversation list to show **All**, **Unread**, or only
   iMessage or Telegram chats. Questions from the last three days that you have
   not answered appear first under **Needs a reply**. If one needs no answer,
-  click **×** on its row or select it and press **Delete**; it comes back only
-  with a newer message.
+  click **×** on its row or select it and press **Delete** (**Fn+Delete** on a
+  Mac keyboard without a forward Delete key). It comes back with a newer message.
 - To see when someone names you, press **Ctrl+K**, choose **Mention names** and
   enter your names or nicknames, such as `@nickname`, separated by commas. A
   message that names you, with or without @, is outlined, and its chat gets an
@@ -120,20 +157,21 @@ It prompts you for any credentials it needs. Get your API ID and hash under
 - Videos show a still frame with a play button, and voice messages and other
   audio show as a card. Click one to play it fullscreen: **Space** plays
   and pauses, **←** / **→** skip five seconds, **M** mutes, and **Esc** returns
-  to the chat. Visk keeps downloaded media in a private folder under
-  `~/.cache/visk` and deletes it when it quits. Videos over 64 MB show their
+  to the chat. Visk keeps downloaded media in a private cache folder and
+  deletes it when it quits. Videos over 64 MB show their
   name instead of a still frame, and files over 512 MB do not play in Visk.
+  On macOS, playback uses the formats supported by the system player.
 - Other files show their name, size and type in the chat.
 
-## Tray and global shortcut
+## Tray, menu bar and global shortcut
 
-Closing the window hides Visk in the system tray while it keeps receiving
-messages. When you are away from a conversation, click its desktop notification
-to open the chat. Click Visk's tray icon to show it again or choose **Quit Visk**
-from the tray menu to exit.
+Closing the window hides Visk while it keeps receiving messages. Use the Visk
+icon in the Linux system tray or macOS menu bar to show the window again or
+choose **Quit Visk** to exit. On Linux, click a desktop notification to open its
+conversation.
 
-Bind `visk --toggle` to a global shortcut to show or hide Visk. On Omarchy with
-Lua bindings, add the following line to `~/.config/hypr/bindings.lua`.
+On Linux, bind `visk --toggle` to a global shortcut to show or hide Visk. On
+Omarchy with Lua bindings, add the following line to `~/.config/hypr/bindings.lua`.
 
 ```lua
 o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
@@ -142,7 +180,15 @@ o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
 Use the full path to the binary if `~/.local/bin` is missing from your session's
 `PATH`.
 
+On macOS, use this command to show or hide Visk from Terminal or a shortcut.
+
+```sh
+"$HOME/Applications/Visk.app/Contents/MacOS/Visk" --toggle
+```
+
 ## Keyboard shortcuts
+
+On macOS, use **Command (⌘)** for **Ctrl**.
 
 | Key | Action |
 | --- | --- |
@@ -152,7 +198,7 @@ Use the full path to the binary if `~/.local/bin` is missing from your session's
 | Ctrl+K | Search conversations and messages, or run a command |
 | Ctrl+F | Find a conversation |
 | F2 | Edit the current contact's alias |
-| Ctrl+↑ / Ctrl+↓ | Grow or shrink the window |
+| Ctrl+↑ / Ctrl+↓ on Linux, ⌘⌥↑ / ⌘⌥↓ on macOS | Grow or shrink the window |
 | Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
 | Ctrl+Shift+A | Show or hide avatars, which Visk remembers |
@@ -164,9 +210,10 @@ Use the full path to the binary if `~/.local/bin` is missing from your session's
 | ← / → | Skip back or forward five seconds in the player |
 | M | Mute or unmute the player |
 | Ctrl+Q | Quit Visk |
-| F1 | Show keyboard shortcuts |
+| F1 or Ctrl+? | Show keyboard shortcuts |
 
 ## Development
 
-Run `bin/test` from the repository root to build Visk and run its Qt tests
-offscreen. The tests use local BlueBubbles and Telegram fixtures.
+Run `bin/test` from the repository root to build Visk and run its tests. The Qt
+suite uses local BlueBubbles and Telegram fixtures. It runs offscreen on Linux
+and opens test windows on macOS to exercise native playback.

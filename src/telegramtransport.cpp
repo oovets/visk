@@ -57,6 +57,10 @@ TelegramTransport::~TelegramTransport() {
     }
 }
 
+QString TelegramTransport::bundledExecutable() {
+    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("visk-telegram"));
+}
+
 void TelegramTransport::start() {
     if (m_running)
         return;
@@ -66,9 +70,7 @@ void TelegramTransport::start() {
     }
 
     m_startQueued = false;
-    const auto executable = m_executable.isEmpty()
-        ? QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("visk-telegram"))
-        : m_executable;
+    const auto executable = m_executable.isEmpty() ? bundledExecutable() : m_executable;
     const QFileInfo program(executable);
     if (!program.isAbsolute() || !program.isFile() || !program.isExecutable()) {
         emit disconnected(QStringLiteral("helper_missing"));

@@ -12,6 +12,9 @@
 #include <QPointer>
 #include <QProcess>
 #include <QStandardPaths>
+#ifdef Q_OS_MACOS
+#include <QMimeDatabase>
+#endif
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -33,6 +36,21 @@ const QString allowedFormats = QStringLiteral("mov,matroska,mp3,ogg,wav,caf,aac,
 
 QStringList guardedInput(const QString &path) {
     return {"-protocol_whitelist", "file", "-format_whitelist", allowedFormats, "-i", path};
+}
+
+QString mediaTool(const QString &program) {
+#ifdef Q_OS_MACOS
+    if (program == u"ffmpeg" || program == u"ffprobe") {
+        const auto onPath = QStandardPaths::findExecutable(program);
+        if (!onPath.isEmpty())
+            return onPath;
+        // Finder launches do not inherit Homebrew's shell PATH.
+        const auto brewed = QStandardPaths::findExecutable(program, {"/opt/homebrew/bin", "/usr/local/bin"});
+        if (!brewed.isEmpty())
+            return brewed;
+    }
+#endif
+    return program;
 }
 
 // Runs a tool with a deadline and hands back its standard output, or nothing
@@ -73,7 +91,7 @@ void runTool(QObject *context, const QString &program, const QStringList &argume
 }
 
 AttachmentMedia::AttachmentMedia(Backend &backend, QObject *parent, const QString &ffmpeg, const QString &ffprobe)
-    : QObject(parent), m_backend(backend), m_ffmpeg(ffmpeg), m_ffprobe(ffprobe) {
+    : QObject(parent), m_backend(backend), m_ffmpeg(mediaTool(ffmpeg)), m_ffprobe(mediaTool(ffprobe)) {
     connect(&backend, &Backend::configuredChanged, this, &AttachmentMedia::reset);
     connect(&backend, &Backend::panesChanged, this, &AttachmentMedia::updateOpenConversations);
 }
@@ -259,29 +277,54 @@ void AttachmentMedia::downloaded(const QString &id, bool ok) {
     const auto path = entry->path;
     const auto generation = m_generation;
     const QPointer<AttachmentMedia> guard(this);
+#ifdef Q_OS_MACOS
+    const auto probeFields = QStringLiteral("stream=codec_type:format=format_name:format_tags=major_brand");
+#else
+    const auto probeFields = QStringLiteral("stream=codec_type");
+#endif
     auto arguments = QStringList{"-v", "error", "-protocol_whitelist", "file", "-format_whitelist", allowedFormats,
-                                 "-show_entries", "stream=codec_type", "-of", "json", path};
+                                 "-show_entries", probeFields, "-of", "json", path};
     runTool(this, m_ffprobe, arguments, probeTimeout, 1024 * 1024, [guard, id, generation](bool ok, QByteArray json) {
         if (!guard || guard->m_generation != generation)
             return;
+        auto entry = guard->m_entries.find(id);
+        if (entry == guard->m_entries.end())
+            return;
         bool hasVideo = false;
         bool hasAudio = false;
-        const auto streams = QJsonDocument::fromJson(json).object().value("streams").toArray();
+        const auto probe = QJsonDocument::fromJson(json).object();
+        const auto streams = probe.value("streams").toArray();
         for (const auto &stream : streams) {
             const auto type = stream.toObject().value("codec_type").toString();
             hasVideo = hasVideo || type == "video";
             hasAudio = hasAudio || type == "audio";
         }
-        guard->probed(id, ok && (hasVideo || hasAudio), hasVideo);
+        ok = ok && (hasVideo || hasAudio);
+#ifdef Q_OS_MACOS
+        // AVFoundation needs a file extension. Use the probed contents, since
+        // the attachment's supplied name may be missing or wrong.
+        if (ok) {
+            auto suffix = QMimeDatabase().mimeTypeForFile(entry->path, QMimeDatabase::MatchContent).preferredSuffix();
+            const auto format = probe.value("format").toObject();
+            const auto brand = format.value("tags").toObject().value("major_brand").toString().trimmed();
+            if (format.value("format_name").toString().startsWith("mov,")) {
+                if (brand.isEmpty() || brand == u"qt")
+                    suffix = QStringLiteral("mov");
+                else if (brand.startsWith("3g"))
+                    suffix = brand.startsWith("3g2") ? QStringLiteral("3g2") : QStringLiteral("3gp");
+                else
+                    suffix = hasVideo ? QStringLiteral("mp4") : QStringLiteral("m4a");
+            }
+            if (!suffix.isEmpty()) {
+                const auto typedPath = entry->path + '.' + suffix;
+                if (QFile::rename(entry->path, typedPath))
+                    entry->path = typedPath;
+            }
+        }
+#endif
+        entry->hasVideo = hasVideo;
+        guard->finish(id, ok);
     });
-}
-
-void AttachmentMedia::probed(const QString &id, bool ok, bool hasVideo) {
-    auto entry = m_entries.find(id);
-    if (entry == m_entries.end())
-        return;
-    entry->hasVideo = hasVideo;
-    finish(id, ok);
 }
 
 void AttachmentMedia::finish(const QString &id, bool ok) {

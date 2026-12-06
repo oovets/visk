@@ -1,10 +1,11 @@
 <div align="center">
   <img src="share/visk.svg" width="56" height="56" alt="">
   <h1>Visk</h1>
-  <p><strong>iMessage and Telegram in one compact Linux window.</strong></p>
-  <p>Show Visk with a custom keyboard shortcut and open chats directly from desktop notifications.</p>
+  <p><strong>iMessage and Telegram in one compact window on Linux and macOS.</strong></p>
+  <p>Keep Visk within reach from the system tray or macOS menu bar.</p>
   <p>
     <a href="https://github.com/oovets/visk/releases/latest"><strong>Install for Arch</strong></a> ·
+    <a href="docs/guide.md#macos"><strong>Install for macOS</strong></a> ·
     <a href="docs/guide.md#connect-accounts">Connect accounts</a> ·
     <a href="docs/guide.md#keyboard-shortcuts">Keyboard shortcuts</a>
   </p>
@@ -16,14 +17,14 @@
 </p>
 
 - **One conversation list** for iMessage and Telegram, with photos, filters, and the questions you have not answered first.
-- **Two chats in view** with **Ctrl+D**. Reply inline, open photos at full size, and play videos and voice messages.
-- **Search and commands** with **Ctrl+K**, **Catch up** on what you missed, and **Add to calendar** when a message names a time.
-- **Follows your Omarchy theme**, text size and language. On Hyprland, Visk opens in the lower-right corner.
+- **Two chats in view** with **Ctrl+D** on Linux or **⌘D** on macOS. Reply inline, open photos at full size, and play videos and voice messages.
+- **Search and commands** with **Ctrl+K** on Linux or **⌘K** on macOS. **Catch up** on what you missed and use **Add to calendar** when a message names a time.
+- **On Omarchy**, Visk follows your theme, text size and language. On Hyprland, it opens in the lower-right corner.
 
 ## Get started
 
-Install the Arch package on Arch Linux or Omarchy, or [build Visk from source](docs/guide.md#build-from-source).
-Then open Visk from your app launcher.
+Install the Arch package on Arch Linux or Omarchy, or build Visk from source on [Linux](docs/guide.md#build-from-source) or [macOS](docs/guide.md#macos).
+Then open Visk from your app launcher or Finder.
 For **iMessage**, Visk connects to a running BlueBubbles server on macOS.
 For **Telegram**, sign in with a QR code or reuse an existing `imessage-tui` session.
 

@@ -1,6 +1,14 @@
 #include "desktopcontrols.h"
 
 #include <QAction>
+#ifdef Q_OS_MACOS
+#include <QDir>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
+#include <limits.h>
+#include <unistd.h>
+#else
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
@@ -8,6 +16,8 @@
 #include <QDBusPendingReply>
 #include <QDBusReply>
 #include <QDBusServiceWatcher>
+#endif
+#include <QGuiApplication>
 #include <QIcon>
 #include <QMenu>
 #include <QQuickWindow>
@@ -17,17 +27,108 @@
 
 namespace {
 
+constexpr int activationTimeoutMs = 1500;
+constexpr qsizetype notificationPreviewLimit = 180;
+#ifdef Q_OS_MACOS
+QString activationSocketPath() {
+    // Finder and terminal launches use the same private per-user directory.
+    char tempPath[PATH_MAX];
+    const auto length = confstr(_CS_DARWIN_USER_TEMP_DIR, tempPath, sizeof(tempPath));
+    if (length == 0 || length > sizeof(tempPath))
+        return {};
+    return QDir(QString::fromLocal8Bit(tempPath)).filePath("org.oovets.Visk.socket");
+}
+
+DesktopControls::Startup forwardActivation(const QString &socketPath, bool toggle) {
+    using Startup = DesktopControls::Startup;
+    if (socketPath.isEmpty())
+        return Startup::Failed;
+
+    QLocalSocket running;
+    running.connectToServer(socketPath);
+    if (running.waitForConnected(activationTimeoutMs)) {
+        const char request = toggle ? 'T' : 'S';
+        if (running.write(&request, 1) != 1)
+            return Startup::Failed;
+        const bool sent = running.bytesToWrite() == 0 || running.waitForBytesWritten(activationTimeoutMs);
+        return sent ? Startup::Forwarded : Startup::Failed;
+    }
+
+    if (running.error() == QLocalSocket::ServerNotFoundError || running.error() == QLocalSocket::ConnectionRefusedError)
+        return Startup::Primary;
+    return Startup::Failed;
+}
+#else
 constexpr auto service = "org.oovets.Visk";
 constexpr auto path = "/org/oovets/Visk";
 constexpr auto notificationService = "org.freedesktop.Notifications";
 constexpr auto notificationPath = "/org/freedesktop/Notifications";
-constexpr int activationTimeoutMs = 1500;
 constexpr int notificationTimeoutMs = 2000;
-constexpr qsizetype notificationPreviewLimit = 180;
 constexpr qsizetype notificationChatLimit = 256;
+#endif
+
+QString notificationPreview(QString preview) {
+    preview.remove(QChar::Null);
+    if (preview.size() > notificationPreviewLimit) {
+        auto keep = notificationPreviewLimit - 1;
+        if (preview.at(keep - 1).isHighSurrogate())
+            --keep;
+        preview.truncate(keep);
+        preview.append(u'…');
+    }
+    return preview;
+}
 
 }
 
+#ifdef Q_OS_MACOS
+DesktopControls::DesktopControls(QObject *parent) : QObject(parent) {}
+DesktopControls::~DesktopControls() = default;
+
+DesktopControls::Startup DesktopControls::toggleRunningInstance() {
+    return forwardActivation(activationSocketPath(), true);
+}
+
+DesktopControls::Startup DesktopControls::start(bool toggle) {
+    if (m_activationServer)
+        return Startup::Primary;
+
+    const auto socketPath = activationSocketPath();
+    if (socketPath.isEmpty())
+        return Startup::Failed;
+    QLockFile startupLock(socketPath + ".lock");
+    if (!startupLock.tryLock(activationTimeoutMs))
+        return Startup::Failed;
+
+    const auto activation = forwardActivation(socketPath, toggle);
+    if (activation != Startup::Primary)
+        return activation;
+
+    // A previous instance may have exited without unlinking its socket.
+    QLocalServer::removeServer(socketPath);
+    auto server = std::make_unique<QLocalServer>();
+    server->setSocketOptions(QLocalServer::UserAccessOption);
+    if (!server->listen(socketPath))
+        return Startup::Failed;
+    connect(server.get(), &QLocalServer::newConnection, this, [this] {
+        auto *client = m_activationServer->nextPendingConnection();
+        connect(client, &QLocalSocket::disconnected, client, &QObject::deleteLater);
+        const auto dispatch = [this, client] {
+            const auto request = client->read(1);
+            if (request == "T")
+                Toggle();
+            else if (request == "S")
+                Show();
+            client->disconnectFromServer();
+        };
+        connect(client, &QLocalSocket::readyRead, this, dispatch);
+        if (client->bytesAvailable())
+            dispatch();
+    });
+    m_activationServer = std::move(server);
+    return Startup::Primary;
+}
+#else
 DesktopControls::DesktopControls(QObject *parent)
     : QObject(parent), m_notificationChats(notificationChatLimit) {
     auto bus = QDBusConnection::sessionBus();
@@ -87,6 +188,7 @@ DesktopControls::Startup DesktopControls::start(bool toggle) {
     }
     return Startup::Failed;
 }
+#endif
 
 void DesktopControls::attach(QQuickWindow *window, const QIcon &icon) {
     m_window = window;
@@ -101,10 +203,19 @@ void DesktopControls::attach(QQuickWindow *window, const QIcon &icon) {
         if (m_window)
             QMetaObject::invokeMethod(m_window.data(), "requestQuit");
     });
+#ifdef Q_OS_MACOS
+    // On macOS, the menu bar icon opens its menu and the Dock reopens the window.
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && !windowShown())
+            Show();
+    });
+    connect(m_tray.get(), &QSystemTrayIcon::messageClicked, this, &DesktopControls::Show);
+#else
     connect(m_tray.get(), &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::Trigger)
             Toggle();
     });
+#endif
     connect(window, &QWindow::visibilityChanged, this, &DesktopControls::retranslate);
     connect(window, SIGNAL(imageViewerOpenChanged()), this, SLOT(retranslate()));
 
@@ -119,6 +230,13 @@ void DesktopControls::attach(QQuickWindow *window, const QIcon &icon) {
 }
 
 void DesktopControls::notifyIncoming(const QString &chatId, const QString &title, const QString &body) {
+    auto summary = title;
+    summary.remove(QChar::Null);
+    const auto preview = notificationPreview(body);
+#ifdef Q_OS_MACOS
+    if (!chatId.isEmpty() && m_tray && QSystemTrayIcon::supportsMessages())
+        m_tray->showMessage(summary, preview, m_tray->icon());
+#else
     const auto bus = QDBusConnection::sessionBus();
     if (chatId.isEmpty() || !bus.isConnected())
         return;
@@ -127,31 +245,19 @@ void DesktopControls::notifyIncoming(const QString &chatId, const QString &title
         notificationService, notificationPath, notificationService, "GetCapabilities");
     auto *call = new QDBusPendingCallWatcher(bus.asyncCall(capabilities, notificationTimeoutMs), this);
     const auto generation = m_notificationGeneration;
-    connect(call, &QDBusPendingCallWatcher::finished, this, [this, bus, chatId, title, body, generation](QDBusPendingCallWatcher *finished) {
+    connect(call, &QDBusPendingCallWatcher::finished, this, [this, bus, chatId, summary, preview, generation](QDBusPendingCallWatcher *finished) {
         const QDBusPendingReply<QStringList> supported = *finished;
         finished->deleteLater();
         if (generation != m_notificationGeneration)
             return;
 
-        auto summary = title;
-        auto preview = body;
-        summary.remove(QChar::Null);
-        preview.remove(QChar::Null);
-        if (preview.size() > notificationPreviewLimit) {
-            auto keep = notificationPreviewLimit - 1;
-            if (preview.at(keep - 1).isHighSurrogate())
-                --keep;
-            preview.truncate(keep);
-            preview.append(u'…');
-        }
-        if (supported.isError() || supported.value().contains("body-markup"))
-            preview = preview.toHtmlEscaped();
-
         const QVariantMap hints{{"desktop-entry", "visk"}, {"category", "im.received"}};
         auto notification = QDBusMessage::createMethodCall(
             notificationService, notificationPath, notificationService, "Notify");
         const QStringList actions{"default", tr("Open conversation")};
-        notification << "Visk" << 0u << "visk" << summary << preview << actions << hints << -1;
+        const auto bodyText = supported.isError() || supported.value().contains("body-markup")
+            ? preview.toHtmlEscaped() : preview;
+        notification << "Visk" << 0u << "visk" << summary << bodyText << actions << hints << -1;
         auto *posted = new QDBusPendingCallWatcher(bus.asyncCall(notification, notificationTimeoutMs), this);
         connect(posted, &QDBusPendingCallWatcher::finished, this, [this, chatId, generation](QDBusPendingCallWatcher *finished) {
             const QDBusPendingReply<uint> result = *finished;
@@ -162,13 +268,17 @@ void DesktopControls::notifyIncoming(const QString &chatId, const QString &title
             m_notificationChats.insert(result.value(), new QString(chatId));
         });
     });
+#endif
 }
 
 void DesktopControls::clearNotificationChats() {
+#ifndef Q_OS_MACOS
     ++m_notificationGeneration;
     m_notificationChats.clear();
+#endif
 }
 
+#ifndef Q_OS_MACOS
 void DesktopControls::notificationActionInvoked(uint id, const QString &action) {
     if (action != "default")
         return;
@@ -181,6 +291,7 @@ void DesktopControls::notificationActionInvoked(uint id, const QString &action) 
 void DesktopControls::notificationClosed(uint id, uint) {
     m_notificationChats.remove(id);
 }
+#endif
 
 void DesktopControls::retranslate() {
     if (!m_tray)

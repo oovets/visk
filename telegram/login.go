@@ -35,7 +35,7 @@ func login(ctx context.Context, byPhone bool) error {
 		APIHash: credentials.APIHash,
 		Session: result.Session,
 	}); err != nil {
-		return errors.New("Telegram session could not be saved in the desktop keyring")
+		return fmt.Errorf("Telegram session could not be saved in the desktop keyring: %w", err)
 	}
 	fmt.Println("Telegram connected. Reopen Visk's connection settings and enable Telegram.")
 	return nil

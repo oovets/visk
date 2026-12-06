@@ -23,11 +23,11 @@ const (
 
 func savedAccount() (config.TelegramAccount, error) {
 	var account config.TelegramAccount
-	value, err := keyring.Get(keyringService, keyringAccount)
+	value, err := readAccountSecret(keyringService, keyringAccount)
 	if err != nil {
 		return account, err
 	}
-	err = json.Unmarshal([]byte(value), &account)
+	err = json.Unmarshal(value, &account)
 	return account, err
 }
 
@@ -40,7 +40,7 @@ func setAccount(account config.TelegramAccount) error {
 	if err != nil {
 		return err
 	}
-	return keyring.Set(keyringService, keyringAccount, string(value))
+	return writeAccountSecret(keyringService, keyringAccount, value)
 }
 
 // Login and the running bridge are separate processes. Guard the keyring

@@ -3,4 +3,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cmake -S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=Release >/dev/null
-cmake --build "$root/build" -j"$(nproc)"
+if [[ "$(uname -s)" == Darwin ]]; then
+    jobs="$(sysctl -n hw.logicalcpu)"
+else
+    jobs="$(nproc)"
+fi
+cmake --build "$root/build" --parallel "$jobs"

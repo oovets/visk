@@ -264,7 +264,11 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDirectory.path());
         // Downloaded attachments go under the cache folder, never the user's.
         QVERIFY(m_cacheDirectory.isValid());
+#ifdef Q_OS_MACOS
+        qputenv("CFFIXED_USER_HOME", m_cacheDirectory.path().toUtf8());
+#else
         qputenv("XDG_CACHE_HOME", m_cacheDirectory.path().toUtf8());
+#endif
     }
 
     void backendPersistsContactAliasesAndUpdatesChatLabels() {
@@ -1807,7 +1811,8 @@ private slots:
         QTRY_VERIFY(item(player->contentItem(), "mediaPlayerView"));
         auto *media = player->findChild<QObject *>("mediaPlayer");
         QVERIFY(media);
-        QTRY_VERIFY(media->property("duration").toLongLong() > 0);
+        QTRY_VERIFY2(media->property("duration").toLongLong() > 0,
+                     qPrintable(media->property("errorString").toString()));
         QCOMPARE(item(player->contentItem(), "mediaTitle")->property("text").toString(), QString("clip.mp4"));
         QTRY_COMPARE(media->property("playbackState").toInt(), 1);
         // Offscreen windows use the software renderer, which draws no video,
@@ -1939,11 +1944,16 @@ private slots:
         QTRY_VERIFY(list->property("currentItem").value<QQuickItem *>());
         const auto initialSize = window->size();
         const QSize resizeStep(36, 48);
+#ifdef Q_OS_MACOS
+        constexpr auto resizeModifiers = Qt::ControlModifier | Qt::AltModifier;
+#else
+        constexpr auto resizeModifiers = Qt::ControlModifier;
+#endif
         const auto selectedChat = list->property("currentIndex").toInt();
-        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Up, resizeModifiers);
         QTRY_COMPARE(window->size(), initialSize + resizeStep);
         QCOMPARE(list->property("currentIndex").toInt(), selectedChat);
-        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Down, resizeModifiers);
         QTRY_COMPARE(window->size(), initialSize);
         QCOMPARE(list->property("currentIndex").toInt(), selectedChat);
         QVERIFY(list->hasActiveFocus());
@@ -1987,15 +1997,15 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
         QTRY_VERIFY(!search->isVisible() && composer->hasActiveFocus());
-        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Up, resizeModifiers);
         QTRY_COMPARE(window->size(), initialSize + resizeStep);
-        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Down, resizeModifiers);
         QTRY_COMPARE(window->size(), initialSize);
         const auto minimumSize = window->minimumSize();
         window->resize(minimumSize + QSize(4, 4));
-        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Down, resizeModifiers);
         QTRY_COMPARE(window->size(), minimumSize);
-        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTest::keyClick(window, Qt::Key_Down, resizeModifiers);
         QCOMPARE(window->size(), minimumSize);
         window->resize(initialSize);
         QTRY_VERIFY(composer->hasActiveFocus());

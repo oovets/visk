@@ -43,3 +43,27 @@ jobs:
 
       - name: Test
         run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+
+  test-macos:
+    name: Build and test on macOS
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: brew install cmake go pkgconf qtbase qtdeclarative qtmultimedia qtsvg libyaml libsoup ffmpeg
+
+      - name: Build and test
+        run: bin/test
+
+      - name: Install and launch the app bundle
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          staging="$(mktemp -d "$RUNNER_TEMP/visk.XXXXXX")"
+          cmake --install build --prefix "$staging"
+          app_executables="$staging/Visk.app/Contents/MacOS"
+          test -x "$app_executables/visk-telegram"
+          OMARCHY_LOOK_SCREENSHOT="$staging/smoke.png" "$app_executables/Visk"
+          test -s "$staging/smoke.png"

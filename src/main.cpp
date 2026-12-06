@@ -1,6 +1,7 @@
-#include <LayerShellQt/Window>
-
 #include <QApplication>
+#ifndef Q_OS_MACOS
+#include <LayerShellQt/Window>
+#endif
 #include <QByteArrayView>
 #include <QDebug>
 #include <QIcon>
@@ -14,6 +15,8 @@
 #include <QScreen>
 #include <QTimer>
 #include <QUrl>
+
+#include <algorithm>
 
 #include "attachmentimages.h"
 #include "attachmentmedia.h"
@@ -61,6 +64,23 @@ int importEnvironment(int argc, char *argv[]) {
 int main(int argc, char *argv[]) {
     if (argc == 2 && QByteArrayView(argv[1]) == "--import-environment")
         return importEnvironment(argc, argv);
+
+#ifdef Q_OS_MACOS
+    if (qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")
+        && std::any_of(argv + 1, argv + argc, [](const char *argument) { return QByteArrayView(argument) == "--toggle"; })) {
+        // A second Cocoa app could take focus and reopen the first as it exits.
+        QCoreApplication probe(argc, argv);
+        switch (DesktopControls::toggleRunningInstance()) {
+        case DesktopControls::Startup::Forwarded:
+            return 0;
+        case DesktopControls::Startup::Failed:
+            qCritical("Unable to activate the running Visk instance.");
+            return 1;
+        case DesktopControls::Startup::Primary:
+            break;
+        }
+    }
+#endif
 
     // The player only ever opens attachments Visk downloaded itself, so it
     // never needs a network protocol, even when a file asks for one.
@@ -135,6 +155,9 @@ int main(int argc, char *argv[]) {
     QObject::connect(window, &QWindow::activeChanged, &backend, updateActivity);
     QObject::connect(window, &QWindow::visibleChanged, &backend, updateActivity);
 
+#ifdef Q_OS_MACOS
+    window->setFlag(Qt::FramelessWindowHint, false);
+#else
     if (QGuiApplication::platformName().startsWith("wayland")) {
         auto *layer = LayerShellQt::Window::get(window);
         layer->setScope("visk");
@@ -155,6 +178,7 @@ int main(int argc, char *argv[]) {
         QObject::connect(window, &QWindow::heightChanged, window, placeInCorner);
         placeInCorner();
     }
+#endif
 
     if (shot.isEmpty()) {
         QObject::connect(&backend, &Backend::incomingNotification, &desktop, &DesktopControls::notifyIncoming);

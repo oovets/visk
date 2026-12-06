@@ -8,13 +8,16 @@
 
 class QAction;
 class QIcon;
+class QLocalServer;
 class QMenu;
 class QQuickWindow;
 class QSystemTrayIcon;
 
 class DesktopControls : public QObject {
     Q_OBJECT
+#ifndef Q_OS_MACOS
     Q_CLASSINFO("D-Bus Interface", "org.oovets.Visk")
+#endif
 
 public:
     enum class Startup { Primary, Forwarded, Failed };
@@ -22,6 +25,9 @@ public:
     explicit DesktopControls(QObject *parent = nullptr);
     ~DesktopControls() override;
 
+#ifdef Q_OS_MACOS
+    static Startup toggleRunningInstance();
+#endif
     Startup start(bool toggle);
     void attach(QQuickWindow *window, const QIcon &icon);
     void notifyIncoming(const QString &chatId, const QString &title, const QString &body);
@@ -46,6 +52,9 @@ private:
     QAction *m_visibilityAction = nullptr;
     QAction *m_quitAction = nullptr;
     PendingVisibility m_pending = PendingVisibility::None;
+#ifdef Q_OS_MACOS
+    std::unique_ptr<QLocalServer> m_activationServer;
+#else
     bool m_serviceRegistered = false;
     quint64 m_notificationGeneration = 0;
     QCache<uint, QString> m_notificationChats;
@@ -53,4 +62,5 @@ private:
 private slots:
     void notificationActionInvoked(uint id, const QString &action);
     void notificationClosed(uint id, uint reason);
+#endif
 };

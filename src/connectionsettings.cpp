@@ -10,7 +10,15 @@
 #include <QUrl>
 #include <yaml.h>
 
+#ifdef Q_OS_MACOS
+#include <QFutureWatcher>
+#include <QPromise>
+#include <QThreadPool>
+#include <Security/Security.h>
+#endif
+
 #include <memory>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -31,11 +39,88 @@ QString normalizedUrl(const QString &input) {
     return url.toString(QUrl::FullyEncoded | QUrl::StripTrailingSlash);
 }
 
-QStringList ownAttributes(const QString &url) {
+QString accountForUrl(const QString &url) {
     // Keep an old keyring entry from being paired with a different server address.
-    const auto server = QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex();
-    return {"service", "visk", "server", QString::fromLatin1(server)};
+    return QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex());
 }
+
+#ifdef Q_OS_MACOS
+template <typename T>
+using CFPointer = std::unique_ptr<std::remove_pointer_t<T>, decltype(&CFRelease)>;
+
+using KeychainResult = std::pair<bool, QByteArray>;
+
+KeychainResult keychainItem(const QString &service, const QString &account, const QByteArray &password) {
+    const CFPointer<CFStringRef> serviceName(service.toCFString(), CFRelease);
+    const CFPointer<CFStringRef> accountName(account.toCFString(), CFRelease);
+    const CFPointer<CFMutableDictionaryRef> query(CFDictionaryCreateMutable(nullptr, 5,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks), CFRelease);
+    CFDictionarySetValue(query.get(), kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query.get(), kSecAttrService, serviceName.get());
+    CFDictionarySetValue(query.get(), kSecAttrAccount, accountName.get());
+
+    if (!password.isEmpty()) {
+        const CFPointer<CFDataRef> data(password.toCFData(), CFRelease);
+        const void *keys[]{kSecValueData};
+        const void *values[]{data.get()};
+        const CFPointer<CFDictionaryRef> update(CFDictionaryCreate(nullptr, keys, values, 1,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks), CFRelease);
+        auto status = SecItemUpdate(query.get(), update.get());
+        if (status == errSecItemNotFound) {
+            CFDictionarySetValue(query.get(), kSecValueData, data.get());
+            CFDictionarySetValue(query.get(), kSecAttrLabel, CFSTR("Visk BlueBubbles"));
+            status = SecItemAdd(query.get(), nullptr);
+            if (status == errSecDuplicateItem) {
+                CFDictionaryRemoveValue(query.get(), kSecValueData);
+                CFDictionaryRemoveValue(query.get(), kSecAttrLabel);
+                status = SecItemUpdate(query.get(), update.get());
+            }
+        }
+        return {status == errSecSuccess, {}};
+    }
+
+    CFDictionarySetValue(query.get(), kSecReturnData, kCFBooleanTrue);
+    CFTypeRef found = nullptr;
+    if (SecItemCopyMatching(query.get(), &found) != errSecSuccess)
+        return {false, {}};
+    const CFPointer<CFTypeRef> result(found, CFRelease);
+    auto bytes = QByteArray::fromCFData(static_cast<CFDataRef>(result.get()));
+    // imessage-tui's Go keyring adapter marks secrets it encodes for `security`.
+    if (service != u"visk") {
+        constexpr QByteArrayView base64Prefix("go-keyring-base64:");
+        constexpr QByteArrayView hexPrefix("go-keyring-encoded:");
+        if (bytes.startsWith(base64Prefix)) {
+            auto decoded = QByteArray::fromBase64Encoding(bytes.sliced(base64Prefix.size()), QByteArray::AbortOnBase64DecodingErrors);
+            if (!decoded)
+                return {false, {}};
+            bytes = std::move(decoded.decoded);
+        } else if (bytes.startsWith(hexPrefix)) {
+            const auto encoded = bytes.sliced(hexPrefix.size());
+            bytes = QByteArray::fromHex(encoded);
+            if (bytes.toHex() != encoded.toLower())
+                return {false, {}};
+        }
+    }
+    return {true, std::move(bytes)};
+}
+
+void runKeychainItem(QObject *owner, const QString &service, const QString &account,
+                     const QByteArray &password, std::function<void(bool, const QByteArray &)> completion) {
+    QPromise<KeychainResult> promise;
+    auto *watcher = new QFutureWatcher<KeychainResult>(owner);
+    QObject::connect(watcher, &QFutureWatcherBase::finished, owner, [watcher, completion = std::move(completion)] {
+        const auto result = watcher->result();
+        watcher->deleteLater();
+        completion(result.first, result.second);
+    });
+    promise.start();
+    watcher->setFuture(promise.future());
+    QThreadPool::globalInstance()->start([promise = std::move(promise), service, account, password]() mutable {
+        promise.addResult(keychainItem(service, account, password));
+        promise.finish();
+    });
+}
+#endif
 
 struct SharedSettings {
     QString url;
@@ -101,8 +186,14 @@ SharedSettings readSharedSettings() {
 
 }
 
-ConnectionSettings::ConnectionSettings(QObject *parent) : QObject(parent) {
-    m_process.setProgram("secret-tool");
+ConnectionSettings::ConnectionSettings(QObject *parent, const QString &secretTool) : QObject(parent) {
+#ifdef Q_OS_MACOS
+    if (secretTool.isEmpty())
+        return;
+    m_process.setProgram(secretTool);
+#else
+    m_process.setProgram(secretTool.isEmpty() ? QStringLiteral("secret-tool") : secretTool);
+#endif
     m_process.setStandardErrorFile(QProcess::nullDevice());
     m_timeout.setSingleShot(true);
     m_timeout.setInterval(30000);
@@ -183,8 +274,8 @@ void ConnectionSettings::load() {
         return;
     }
     setBusy(true);
-    runSecretTool(QStringList{"lookup"} + ownAttributes(requestedUrl), {},
-                  [this, requestedUrl, shared](bool success, const QByteArray &output) {
+    lookupPassword("visk", accountForUrl(requestedUrl),
+                   [this, requestedUrl, shared](bool success, const QByteArray &output) {
         if (success && !output.isEmpty()) {
             useCredentials(requestedUrl, QString::fromUtf8(output));
             return;
@@ -208,15 +299,13 @@ void ConnectionSettings::loadShared(const QString &requestedUrl, const QString &
         return;
     }
     setBusy(true);
-    runSecretTool({"lookup", "service", "imessage-tui", "username", "default"}, {},
-                  [this, sharedUrl](bool success, const QByteArray &output) {
+    lookupPassword("imessage-tui", "default", [this, sharedUrl](bool success, const QByteArray &output) {
         const auto password = QString::fromUtf8(output).trimmed();
         if (success && !password.isEmpty()) {
             useCredentials(sharedUrl, password);
             return;
         }
-        runSecretTool({"lookup", "service", "bluebubbles-tui", "username", "default"}, {},
-                      [this, sharedUrl](bool found, const QByteArray &legacyOutput) {
+        lookupPassword("bluebubbles-tui", "default", [this, sharedUrl](bool found, const QByteArray &legacyOutput) {
             const auto legacyPassword = QString::fromUtf8(legacyOutput).trimmed();
             if (found && !legacyPassword.isEmpty()) {
                 useCredentials(sharedUrl, legacyPassword);
@@ -251,8 +340,7 @@ void ConnectionSettings::save(const QString &inputUrl, const QString &password) 
     setIssue(Issue::None);
     setBusy(true);
     auto locker = std::make_shared<QEventLoopLocker>();
-    runSecretTool(QStringList{"store", "--label=Visk BlueBubbles"} + ownAttributes(url), encodedPassword,
-                  [this, url, password, locker = std::move(locker)](bool success, const QByteArray &) {
+    savePassword(url, encodedPassword, [this, url, password, locker = std::move(locker)](bool success, const QByteArray &) {
         if (success) {
             QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
             settings.setFallbacksEnabled(false);
@@ -293,6 +381,29 @@ void ConnectionSettings::useCredentials(const QString &url, const QString &passw
     setServerUrl(url);
     setBusy(false);
     emit connectionAvailable(url, password);
+}
+
+void ConnectionSettings::lookupPassword(const QString &service, const QString &account, Completion completion) {
+#ifdef Q_OS_MACOS
+    if (m_process.program().isEmpty()) {
+        runKeychainItem(this, service, account, {}, std::move(completion));
+        return;
+    }
+#endif
+    runSecretTool({"lookup", "service", service, service == u"visk" ? "server" : "username", account},
+                  {}, std::move(completion));
+}
+
+void ConnectionSettings::savePassword(const QString &url, const QByteArray &password, Completion completion) {
+    const auto account = accountForUrl(url);
+#ifdef Q_OS_MACOS
+    if (m_process.program().isEmpty()) {
+        runKeychainItem(this, "visk", account, password, std::move(completion));
+        return;
+    }
+#endif
+    runSecretTool({"store", "--label=Visk BlueBubbles", "service", "visk", "server", account},
+                  password, std::move(completion));
 }
 
 void ConnectionSettings::runSecretTool(const QStringList &arguments, const QByteArray &input,

@@ -35,18 +35,18 @@ case "$1" in
     store)
         [ "$2" = "--label=Visk BlueBubbles" ] || exit 1
         [ "$3" = service ] && [ "$4" = visk ] && [ "$5" = server ] || exit 1
-        /usr/bin/cat > "$VISK_TEST_DIR/secret-$6"
+        /bin/cat > "$VISK_TEST_DIR/secret-$6"
         ;;
     lookup)
         [ "$2" = service ] || exit 1
         case "$3" in
             visk)
                 [ "$4" = server ] || exit 1
-                /usr/bin/cat "$VISK_TEST_DIR/secret-$5"
+                /bin/cat "$VISK_TEST_DIR/secret-$5"
                 ;;
             bluebubbles-tui)
                 [ "$4" = username ] && [ "$5" = default ] || exit 1
-                /usr/bin/cat "$VISK_TEST_DIR/legacy-password"
+                /bin/cat "$VISK_TEST_DIR/legacy-password"
                 ;;
             *) exit 1 ;;
         esac
@@ -56,7 +56,6 @@ esac
 )"));
         QVERIFY(QFile::setPermissions(tool, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         setEnv("HOME", m_temp->path().toUtf8());
-        setEnv("PATH", m_temp->path().toUtf8());
         setEnv("VISK_TEST_DIR", m_temp->path().toUtf8());
         setEnv("VISK_TEST_KEYRING_FAILURE", {});
         setEnv("BB_SERVER_URL", {});
@@ -78,7 +77,7 @@ esac
     void environmentPair() {
         qputenv("BB_SERVER_URL", " HTTPS://Example.test:443/blue/ ");
         qputenv("BB_PASSWORD", " sample +&= password ");
-        ConnectionSettings settings;
+        ConnectionSettings settings(nullptr, m_temp->filePath("secret-tool"));
         QSignalSpy connection(&settings, &ConnectionSettings::connectionAvailable);
         settings.load();
         QCOMPARE(connection.size(), 1);
@@ -90,7 +89,7 @@ esac
         const auto path = m_temp->filePath(".config/imessage-tui/imessage.yaml");
         const QByteArray yaml = "server_url: 'https://example.test/blue/'\npassword: 'sample :# password' # outside\n";
         QVERIFY(writeFile(path, yaml));
-        ConnectionSettings settings;
+        ConnectionSettings settings(nullptr, m_temp->filePath("secret-tool"));
         QSignalSpy connection(&settings, &ConnectionSettings::connectionAvailable);
         settings.load();
         QCOMPARE(connection.size(), 1);
@@ -105,7 +104,7 @@ esac
         QVERIFY(writeFile(m_temp->filePath(".config/imessage-tui/imessage.yaml"),
                           "server_url: https://example.test\n"));
         QVERIFY(writeFile(m_temp->filePath("legacy-password"), "legacy example"));
-        ConnectionSettings settings;
+        ConnectionSettings settings(nullptr, m_temp->filePath("secret-tool"));
         QSignalSpy connection(&settings, &ConnectionSettings::connectionAvailable);
         settings.load();
         QVERIFY(settings.busy());
@@ -118,7 +117,7 @@ esac
         const QString url = "https://example.test";
         const QString password = " a s&f€ password ";
         {
-            ConnectionSettings settings;
+            ConnectionSettings settings(nullptr, m_temp->filePath("secret-tool"));
             QSignalSpy saved(&settings, &ConnectionSettings::setupAccepted);
             settings.save(url, password);
             QVERIFY(settings.busy());
@@ -130,7 +129,7 @@ esac
         QCOMPARE(stored.allKeys(), QStringList{"serverUrl"});
         QCOMPARE(stored.value("serverUrl").toString(), url);
 
-        ConnectionSettings reopened;
+        ConnectionSettings reopened(nullptr, m_temp->filePath("secret-tool"));
         QSignalSpy connection(&reopened, &ConnectionSettings::connectionAvailable);
         reopened.load();
         QTRY_COMPARE(connection.size(), 1);
@@ -140,7 +139,7 @@ esac
 
     void savesForCurrentSessionWhenKeyringFails() {
         qputenv("VISK_TEST_KEYRING_FAILURE", "1");
-        ConnectionSettings settings;
+        ConnectionSettings settings(nullptr, m_temp->filePath("secret-tool"));
         QSignalSpy saved(&settings, &ConnectionSettings::setupAccepted);
         QSignalSpy connection(&settings, &ConnectionSettings::connectionAvailable);
         settings.save("https://example.test", "some password");
@@ -156,7 +155,7 @@ esac
         QVERIFY(writeFile(m_temp->filePath(".config/imessage-tui/imessage.yaml"),
                           "server_url: https://original.test\npassword: original secret\n"));
         qputenv("BB_SERVER_URL", "https://different.test");
-        ConnectionSettings settings;
+        ConnectionSettings settings(nullptr, m_temp->filePath("secret-tool"));
         QSignalSpy connection(&settings, &ConnectionSettings::connectionAvailable);
         settings.load();
         QTRY_VERIFY(!settings.busy());
@@ -175,7 +174,7 @@ esac
 
     void rejectsUnsupportedAddresses() {
         QFETCH(QString, url);
-        ConnectionSettings settings;
+        ConnectionSettings settings(nullptr, m_temp->filePath("secret-tool"));
         QSignalSpy connection(&settings, &ConnectionSettings::connectionAvailable);
         settings.save(url, "some password");
         QVERIFY(!settings.busy());

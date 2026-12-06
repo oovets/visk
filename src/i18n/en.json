@@ -93,6 +93,8 @@
   "Replying to %1": "Replying to %1",
   "Resize window": "Resize window",
   "Run visk-telegram login in a terminal, then select Connect here.": "Run visk-telegram login in a terminal, then select Connect here.",
+  "Run the login command in Terminal, then select Connect here.": "Run the login command in Terminal, then select Connect here.",
+  "Copy login command": "Copy login command",
   "Save": "Save",
   "Search and commands": "Search and commands",
   "Search or run a command": "Search or run a command",

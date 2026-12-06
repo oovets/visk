@@ -93,6 +93,8 @@
   "Replying to %1": "الرد على %1",
   "Resize window": "تغيير حجم النافذة",
   "Run visk-telegram login in a terminal, then select Connect here.": "شغّل visk-telegram login في الطرفية ثم اختر اتصال هنا.",
+  "Run the login command in Terminal, then select Connect here.": "شغّل أمر تسجيل الدخول في الطرفية ثم اختر اتصال هنا.",
+  "Copy login command": "نسخ أمر تسجيل الدخول",
   "Save": "حفظ",
   "Search and commands": "البحث والأوامر",
   "Search or run a command": "ابحث أو نفّذ أمرًا",

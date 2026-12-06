@@ -13,7 +13,7 @@ class ConnectionSettings : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
 
 public:
-    explicit ConnectionSettings(QObject *parent = nullptr);
+    explicit ConnectionSettings(QObject *parent = nullptr, const QString &secretTool = {});
     ~ConnectionSettings() override;
 
     QString serverUrl() const { return m_serverUrl; }
@@ -42,6 +42,8 @@ private:
     void setBusy(bool busy);
     void loadShared(const QString &requestedUrl, const QString &sharedUrl, const QString &password);
     void useCredentials(const QString &url, const QString &password);
+    void lookupPassword(const QString &service, const QString &account, Completion completion);
+    void savePassword(const QString &url, const QByteArray &password, Completion completion);
     void runSecretTool(const QStringList &arguments, const QByteArray &input, Completion completion);
     void finishSecretTool(bool success);
 
