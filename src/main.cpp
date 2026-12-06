@@ -137,6 +137,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (shot.isEmpty()) {
+        QObject::connect(&backend, &Backend::incomingNotification, &desktop, &DesktopControls::notifyIncoming);
         connection.load();
     } else {
         // Offscreen previews may use a loopback fixture but never the user's

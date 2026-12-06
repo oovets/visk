@@ -4,6 +4,8 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusReply>
 #include <QIcon>
 #include <QMenu>
@@ -16,7 +18,11 @@ namespace {
 
 constexpr auto service = "org.oovets.Visk";
 constexpr auto path = "/org/oovets/Visk";
+constexpr auto notificationService = "org.freedesktop.Notifications";
+constexpr auto notificationPath = "/org/freedesktop/Notifications";
 constexpr int activationTimeoutMs = 1500;
+constexpr int notificationTimeoutMs = 2000;
+constexpr qsizetype notificationPreviewLimit = 180;
 
 }
 
@@ -94,6 +100,40 @@ void DesktopControls::attach(QQuickWindow *window, const QIcon &icon) {
     }
     retranslate();
     m_tray->show();
+}
+
+void DesktopControls::notifyIncoming(const QString &title, const QString &body) {
+    const auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+
+    const auto capabilities = QDBusMessage::createMethodCall(
+        notificationService, notificationPath, notificationService, "GetCapabilities");
+    auto *call = new QDBusPendingCallWatcher(bus.asyncCall(capabilities, notificationTimeoutMs), this);
+    connect(call, &QDBusPendingCallWatcher::finished, this, [bus, title, body](QDBusPendingCallWatcher *finished) {
+        const QDBusPendingReply<QStringList> supported = *finished;
+        finished->deleteLater();
+
+        auto summary = title;
+        auto preview = body;
+        summary.remove(QChar::Null);
+        preview.remove(QChar::Null);
+        if (preview.size() > notificationPreviewLimit) {
+            auto keep = notificationPreviewLimit - 1;
+            if (preview.at(keep - 1).isHighSurrogate())
+                --keep;
+            preview.truncate(keep);
+            preview.append(u'…');
+        }
+        if (supported.isError() || supported.value().contains("body-markup"))
+            preview = preview.toHtmlEscaped();
+
+        const QVariantMap hints{{"desktop-entry", "visk"}, {"category", "im.received"}};
+        auto notification = QDBusMessage::createMethodCall(
+            notificationService, notificationPath, notificationService, "Notify");
+        notification << "Visk" << 0u << "visk" << summary << preview << QStringList{} << hints << -1;
+        bus.asyncCall(notification, notificationTimeoutMs);
+    });
 }
 
 void DesktopControls::retranslate() {

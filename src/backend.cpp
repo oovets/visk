@@ -1112,11 +1112,22 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
     if (m_seenIncomingOrder.size() > seenIncomingLimit)
         m_seenIncoming.remove(m_seenIncomingOrder.dequeue());
 
-    if (!mayMarkUnread || (chatId == m_chatId && m_recentSync.isActive())
-        || m_unreadChats.contains(chatId) || messageText(message).isEmpty())
+    if (!mayMarkUnread || (chatId == m_chatId && m_recentSync.isActive()))
         return false;
+
+    const auto body = messageText(message).simplified();
+    if (body.isEmpty())
+        return false;
+
+    const bool unreadChanged = !m_unreadChats.contains(chatId);
     m_unreadChats.insert(chatId);
-    return true;
+    auto sender = handleName(message.value("handle").toObject());
+    if (sender.isEmpty()) {
+        const auto chat = m_chatData.constFind(chatId);
+        sender = chat == m_chatData.cend() ? chatId.section(';', 2) : chatName(chat->details);
+    }
+    emit incomingNotification(sender.simplified(), body);
+    return unreadChanged;
 }
 
 void Backend::clearSelectedUnread() {

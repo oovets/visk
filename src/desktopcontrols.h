@@ -23,6 +23,7 @@ public:
 
     Startup start(bool toggle);
     void attach(QQuickWindow *window, const QIcon &icon);
+    void notifyIncoming(const QString &title, const QString &body);
 
 public slots:
     void retranslate();

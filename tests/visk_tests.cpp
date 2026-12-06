@@ -514,6 +514,60 @@ private slots:
         QVERIFY(!unread());
     }
 
+    void backendNotifiesForNewMessagesOutsideTheActiveConversation() {
+        BlueBubblesFixture server;
+        const QString other = "iMessage;-;notifications@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(other, "Other"));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QSignalSpy notifications(&backend, &Backend::incomingNotification);
+        backend.setWindowActive(true);
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && server.canPublish() && backend.chats().size() == 2);
+        backend.openChat(BlueBubblesFixture::chatId);
+        QTRY_VERIFY(!backend.loading() && backend.messages().size() == 1);
+        QCOMPARE(notifications.size(), 0);
+
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        auto entry = BlueBubblesFixture::message("visible", "Already on screen", now);
+        entry.insert("chatGuid", BlueBubblesFixture::chatId);
+        entry.insert("handle", QJsonObject{{"displayName", "Nora"}});
+        server.publish(entry);
+        QTRY_COMPARE(server.pongs, 1);
+        QCOMPARE(notifications.size(), 0);
+
+        entry.insert("chatGuid", other);
+        entry.insert("guid", "first-notification");
+        entry.insert("text", "Tea & cake");
+        server.publish(entry);
+        QTRY_COMPARE(notifications.size(), 1);
+        QCOMPARE(notifications.first(), (QVariantList{QString("Nora"), QString("Tea & cake")}));
+        QVERIFY(chatRow(backend, other).value("unread").toBool());
+
+        entry.insert("guid", "second-notification");
+        entry.insert("text", "See you soon");
+        server.publish(entry);
+        QTRY_COMPARE(notifications.size(), 2);
+
+        server.publish(entry);
+        auto reaction = tapback("tapback", "like", "notifications@example.invalid", now);
+        reaction.insert("chatGuid", other);
+        server.publish(reaction);
+        entry.insert("guid", "from-me");
+        entry.insert("isFromMe", true);
+        server.publish(entry);
+        QTRY_COMPARE(server.pongs, 6);
+        QCOMPARE(notifications.size(), 2);
+
+        backend.setWindowActive(false);
+        entry.insert("chatGuid", BlueBubblesFixture::chatId);
+        entry.insert("guid", "now-hidden");
+        entry.insert("isFromMe", false);
+        server.publish(entry);
+        QTRY_COMPARE(notifications.size(), 3);
+    }
+
     void backendSendsOptimisticallyAndReplacesTheLiveEcho() {
         BlueBubblesFixture server;
         server.deferSend = true;
