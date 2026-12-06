@@ -333,6 +333,36 @@ QString contactDisplayName(const QJsonObject &contact) {
     return looksLikeAddress(addressKey(nickname)) ? QString{} : nickname;
 }
 
+// Mention names as stored: without @, case-folded, two to 64 letters, digits,
+// _ . or -, each once, sixteen at most.
+QStringList cleanMentionNames(const QStringList &names) {
+    static const QRegularExpression valid(R"(\A[\p{L}\p{N}_.\-]{2,64}\z)",
+                                          QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression separators(R"([\s,;]+)");
+    QStringList clean;
+    for (const auto &entry : names) {
+        for (auto name : entry.split(separators, Qt::SkipEmptyParts)) {
+            while (name.startsWith('@'))
+                name.remove(0, 1);
+            name = name.toCaseFolded();
+            if (clean.size() < 16 && valid.match(name).hasMatch() && !clean.contains(name))
+                clean.append(name);
+        }
+    }
+    return clean;
+}
+
+// A whole-word match of any name, with or without @ in front: "@stevoo" and
+// "Stevoo," count, "stevoorama" and "a.stevoo@example" do not.
+QRegularExpression mentionPattern(const QStringList &names) {
+    QStringList escaped;
+    for (const auto &name : names)
+        escaped.append(QRegularExpression::escape(name));
+    return QRegularExpression(R"((?<![\p{L}\p{N}_@.])@?(?:)" + escaped.join('|') + R"()(?![\p{L}\p{N}_@]))",
+                              QRegularExpression::CaseInsensitiveOption
+                                  | QRegularExpression::UseUnicodePropertiesOption);
+}
+
 // Names one message for later comparison: its id, or its time when it has none.
 QString messageKey(const QJsonObject &message) {
     const auto id = message.value("guid").toString();
@@ -397,6 +427,8 @@ Backend::Backend(QObject *parent, const QString &telegramProgram)
         settings.setFallbacksEnabled(false);
         m_showAvatars = settings.value("showAvatars", true).toBool();
         m_dismissedReplies = settings.value("dismissedReplies").toMap();
+        m_mentionNames = cleanMentionNames(settings.value("mentionNames").toStringList());
+        m_mentionPattern = mentionPattern(m_mentionNames);
     }
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &Backend::startFeed);
@@ -687,6 +719,7 @@ void Backend::removeNetworkChats(bool telegram) {
     m_paneOrder.removeIf(belongs);
     m_chatData.removeIf([&](QHash<QString, Chat>::const_iterator entry) { return belongs(entry.key()); });
     m_unreadChats.removeIf(belongs);
+    m_mentionedChats.removeIf(belongs);
     m_seenIncoming.removeIf(belongs);
     m_seenIncomingOrder.removeIf(belongs);
     m_sendErrors.removeIf([&](QHash<QString, Error>::const_iterator entry) { return belongs(entry.key()); });
@@ -1922,6 +1955,7 @@ void Backend::rebuildChats() {
                                   && m_dismissedReplies.value(id).toString() != messageKey(entry.latest)},
             {"avatar", chatAvatar(entry)},
             {"unread", unread},
+            {"mentioned", unread && m_mentionedChats.contains(id)},
         });
     }
     if (m_chats != chats) {
@@ -2032,6 +2066,7 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
             {"canReply", !outgoing && validResourceId(id)},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
+            {"mentionsMe", !mine && mentionsMe(text)},
             {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
         });
     };
@@ -2198,8 +2233,12 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
     if (body.isEmpty())
         return false;
 
-    const bool unreadChanged = !m_unreadChats.contains(chatId);
+    bool unreadChanged = !m_unreadChats.contains(chatId);
     m_unreadChats.insert(chatId);
+    if (mentionsMe(body) && !m_mentionedChats.contains(chatId)) {
+        m_mentionedChats.insert(chatId);
+        unreadChanged = true;
+    }
     const auto chat = m_chatData.constFind(chatId);
     auto sender = chat == m_chatData.cend() && !isTelegram(chatId)
         ? aliasForAddresses({directAddress(chatId)}) : contactAlias(chatId);
@@ -2219,6 +2258,24 @@ void Backend::setShowAvatars(bool show) {
     settings.setFallbacksEnabled(false);
     settings.setValue("showAvatars", show);
     emit showAvatarsChanged();
+}
+
+void Backend::setMentionNames(const QStringList &names) {
+    const auto clean = cleanMentionNames(names);
+    if (clean == m_mentionNames)
+        return;
+    m_mentionNames = clean;
+    m_mentionPattern = mentionPattern(m_mentionNames);
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    settings.setValue("mentionNames", m_mentionNames);
+    emit mentionNamesChanged();
+    rebuildChats();
+    rebuildMessages();
+}
+
+bool Backend::mentionsMe(const QString &text) const {
+    return !m_mentionNames.isEmpty() && !text.isEmpty() && m_mentionPattern.match(text).hasMatch();
 }
 
 void Backend::dismissReply(const QString &chatId) {
@@ -2247,6 +2304,7 @@ void Backend::markAllRead() {
     for (const auto &id : std::as_const(m_unreadChats))
         markTelegramRead(id);
     m_unreadChats.clear();
+    m_mentionedChats.clear();
     rebuildChats();
 }
 
@@ -2297,6 +2355,7 @@ void Backend::clearOpenedUnread() {
         return;
     bool changed = false;
     for (const auto &id : m_paneOrder) {
+        changed |= m_mentionedChats.remove(id);
         if (m_unreadChats.remove(id)) {
             markTelegramRead(id);
             changed = true;

@@ -484,6 +484,48 @@ private slots:
         QTRY_VERIFY(chatRow(again, chat).value("awaitingReply").toBool());
     }
 
+    void backendMarksChatsThatMentionYou() {
+        BlueBubblesFixture server;
+        const QString other = "iMessage;-;mention@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(other, "Other"));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.mentionNames().isEmpty());
+        QVERIFY(!backend.mentionsMe("hi @stevoo")); // no names, no mentions
+        backend.setMentionNames({"@Stevoo", " x ", "stevoo", "@Stefan Larsson"});
+        QCOMPARE(backend.mentionNames(), QStringList({"stevoo", "stefan", "larsson"}));
+        QVERIFY(backend.mentionsMe("hi @stevoo, look"));
+        QVERIFY(backend.mentionsMe("Stevoo: lunch?"));
+        QVERIFY(backend.mentionsMe("@STEVOO"));
+        QVERIFY(!backend.mentionsMe("stevoorama"));
+        QVERIFY(!backend.mentionsMe("mail stevoo@example.invalid"));
+        QVERIFY(!backend.mentionsMe("@stevoo_bot"));
+        backend.setMentionNames({"stevoo"});
+        QCOMPARE(Backend().mentionNames(), QStringList{"stevoo"}); // kept between runs
+
+        backend.setWindowActive(true);
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && backend.chats().size() == 2 && server.canPublish());
+        const auto mentioned = [&] { return chatRow(backend, other).value("mentioned").toBool(); };
+        auto plain = BlueBubblesFixture::message("plain", "Nothing for you", QDateTime::currentMSecsSinceEpoch());
+        plain.insert("chatGuid", other);
+        server.publish(plain);
+        QTRY_VERIFY(chatRow(backend, other).value("unread").toBool());
+        QVERIFY(!mentioned());
+        auto named = BlueBubblesFixture::message("named", "@stevoo are you in?", QDateTime::currentMSecsSinceEpoch());
+        named.insert("chatGuid", other);
+        server.publish(named);
+        QTRY_VERIFY(mentioned());
+
+        backend.openChat(other);
+        QTRY_VERIFY(!mentioned()); // reading the chat clears it
+        QTRY_VERIFY(messageRow(backend, "named").value("mentionsMe").toBool());
+        QVERIFY(!messageRow(backend, "plain").value("mentionsMe").toBool());
+        backend.setMentionNames({});
+        QTRY_VERIFY(!messageRow(backend, "named").value("mentionsMe").toBool());
+    }
+
     void backendRemembersWhetherToShowAvatars() {
         Backend first;
         QVERIFY(first.showAvatars());
@@ -2359,6 +2401,27 @@ private slots:
         QTest::keyClick(window, Qt::Key_Delete);
         QTRY_VERIFY(!chatRow(backend, notificationChat).value("awaitingReply").toBool());
         QTRY_VERIFY(!item(window->contentItem(), "dismissReplyButton", true));
+
+        // Mention names are set from the palette; a message naming one marks its chat with @.
+        auto *mentionDialog = window->findChild<QObject *>("mentionDialog");
+        QVERIFY(mentionDialog && palette);
+        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+        QTRY_VERIFY(palette->property("opened").toBool());
+        for (const char key : QByteArray("mention"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(mentionDialog->property("opened").toBool());
+        for (const char key : QByteArray("@stevoo"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!mentionDialog->property("visible").toBool());
+        QCOMPARE(backend.mentionNames(), QStringList{"stevoo"});
+        QVERIFY(!item(window->contentItem(), "mentionBadge", true));
+        auto mention = BlueBubblesFixture::message("mention", "stevoo, see this", QDateTime::currentMSecsSinceEpoch());
+        mention.insert("chatGuid", notificationChat);
+        server.publish(mention);
+        QTRY_VERIFY(item(window->contentItem(), "mentionBadge", true));
+        backend.setMentionNames({});
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

@@ -90,6 +90,10 @@ It prompts you for any credentials it needs. Get your API ID and hash under
   not answered appear first under **Needs a reply**. If one needs no answer,
   click **×** on its row or select it and press **Delete**; it comes back only
   with a newer message.
+- To see when someone names you, press **Ctrl+K**, choose **Mention names** and
+  enter your names or nicknames, such as `@nickname`, separated by commas. A
+  message that names you, with or without @, is outlined, and its chat gets an
+  **@** in the list until you read it.
 - Press **Ctrl+K** to search conversations and the messages Visk has loaded, or
   to run a command such as **Mark all as read** or **Split view**.
 - Click **Catch up** when you have unread conversations to see the newest
