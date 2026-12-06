@@ -37,7 +37,7 @@ ApplicationWindow {
     readonly property bool inChat: backend.chatId !== "" && !setupVisible && !choosingSplit
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
     readonly property bool popupOpen: help.visible || discardDialog.visible || aliasDialog.visible
-                                      || connectionDialog.visible || palette.visible
+                                      || connectionDialog.visible || palette.visible || mentionDialog.visible
     readonly property bool imageViewerOpen: fullImageWindow.visible
     readonly property bool mediaPlayerOpen: mediaWindow.visible
     readonly property bool rounded: theme.radius > 0
@@ -548,7 +548,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+K"
         enabled: backend.configured && !win.setupVisible && !aliasDialog.visible
-                 && !connectionDialog.visible && !discardDialog.visible
+                 && !connectionDialog.visible && !discardDialog.visible && !mentionDialog.visible
         onActivated: palette.visible ? palette.close() : palette.show()
     }
     Timer {
@@ -568,6 +568,8 @@ ApplicationWindow {
         onActivated: {
             if (palette.visible)
                 palette.close()
+            else if (mentionDialog.visible)
+                mentionDialog.close()
             else if (connectionDialog.visible)
                 connectionDialog.close()
             else if (aliasDialog.visible)
@@ -1105,7 +1107,7 @@ ApplicationWindow {
             cacheBuffer: 150
             verticalLayoutDirection: ListView.BottomToTop
             model: pane.displayedMessages
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
             TapHandler {
                 enabled: win.splitOpen && !pane.active
@@ -1260,7 +1262,11 @@ ApplicationWindow {
                                                  bubbleText.implicitWidth + 24))
                         x: messageRow.senderRight ? messageBody.width - width : 0
                         implicitHeight: bubbleContent.implicitHeight + 17
-                        color: messageRow.outgoing ? win.tint : win.raised
+                        // A message that names you is outlined in the accent.
+                        color: messageRow.outgoing ? win.tint
+                               : messageRow.modelData.mentionsMe ? win.blend(theme.accent, 0.12) : win.raised
+                        border.width: messageRow.modelData.mentionsMe ? 1 : 0
+                        border.color: theme.accent
                         radius: round
                         topLeftRadius: messageRow.senderRight ? round : senderTop
                         topRightRadius: messageRow.senderRight ? senderTop : round
@@ -1771,7 +1777,7 @@ ApplicationWindow {
                         onCountChanged: if (count && currentIndex < 0) currentIndex = 0
                         activeFocusOnTab: true
                         keyNavigationWraps: true
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                         // Questions you have not answered in the last three days come
                         // first, under their own heading, unless you are searching.
@@ -1828,6 +1834,7 @@ ApplicationWindow {
                             Accessible.name: modelData.title
                             Accessible.description: [win.networkName(modelData),
                                                      unread ? qsTr("Unread") : "",
+                                                     modelData.mentioned ? qsTr("Mentions you") : "",
                                                      modelData.awaitingReply ? qsTr("Needs a reply") : "",
                                                      win.shortTime(modelData.time)].filter(Boolean).join(" · ")
                             onClicked: {
@@ -1931,6 +1938,14 @@ ApplicationWindow {
                                             iconSize: win.textSize + 2
                                             focusPolicy: Qt.NoFocus
                                             onClicked: backend.dismissReply(chatRow.modelData.id)
+                                        }
+                                        Ink {
+                                            objectName: "mentionBadge"
+                                            visible: chatRow.modelData.mentioned === true
+                                            text: "@"
+                                            color: theme.accent
+                                            font.weight: Font.Bold
+                                            Accessible.name: qsTr("Mentions you")
                                         }
                                         Rectangle {
                                             objectName: "unreadDot"
@@ -2089,6 +2104,7 @@ ApplicationWindow {
                             Layout.preferredHeight: Math.max(41, Math.min(win.splitOpen ? 82 : 115, composer.contentHeight + 19))
                             clip: true
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            ScrollBar.vertical.policy: ScrollBar.AlwaysOff
 
                             background: Rectangle {
                                 objectName: "composerBackground"
@@ -2188,7 +2204,7 @@ ApplicationWindow {
                         keyNavigationWraps: true
                         model: win.catchingUp ? backend.chats.filter(chat => chat.unread) : []
                         Accessible.name: qsTr("Catch up")
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
                         Keys.onReturnPressed: if (currentItem) currentItem.clicked()
                         Keys.onEnterPressed: if (currentItem) currentItem.clicked()
 
@@ -2235,6 +2251,13 @@ ApplicationWindow {
                                         text: card.modelData.title
                                         font.weight: Font.DemiBold
                                         elide: Text.ElideRight
+                                    }
+                                    Ink {
+                                        visible: card.modelData.mentioned === true
+                                        text: "@"
+                                        color: theme.accent
+                                        font.weight: Font.Bold
+                                        Accessible.name: qsTr("Mentions you")
                                     }
                                     Rectangle {
                                         objectName: "awaitingReplyBadge"
@@ -2390,8 +2413,8 @@ ApplicationWindow {
                     boundsBehavior: Flickable.StopAtBounds
                     contentWidth: Math.max(width, fullImagePhoto.width)
                     contentHeight: Math.max(height, fullImagePhoto.height)
-                    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AlwaysOff }
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                     Image {
                         id: fullImagePhoto
@@ -2850,7 +2873,8 @@ ApplicationWindow {
               when: true, run: () => backend.showAvatars = !backend.showAvatars },
             { label: qsTr("Refresh"), key: "Ctrl+Shift+R", when: true, run: () => backend.refresh() },
             { label: qsTr("Connection settings"), when: !backend.sending, run: () => connectionDialog.openProvider(false) },
-            { label: qsTr("Keyboard shortcuts"), key: "F1", when: true, run: () => help.open() }
+            { label: qsTr("Keyboard shortcuts"), key: "F1", when: true, run: () => help.open() },
+            { label: qsTr("Mention names"), when: true, run: () => mentionDialog.edit() }
         ]
 
         readonly property var results: {
@@ -2919,7 +2943,7 @@ ApplicationWindow {
                 clip: true
                 keyNavigationWraps: true
                 model: palette.results
-                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
                 delegate: AbstractButton {
                     id: paletteRow
@@ -3224,6 +3248,89 @@ ApplicationWindow {
                     filled: true
                     enabled: aliasDialog.hadAlias || aliasField.text.trim() !== ""
                     onClicked: aliasDialog.save(aliasField.text)
+                }
+            }
+        }
+    }
+
+    // Your names or nicknames: messages that name one are outlined, and their
+    // chats get an @ in the list until read.
+    Popup {
+        id: mentionDialog
+        objectName: "mentionDialog"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(win.width - 28, 327)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 16
+        Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
+        onOpened: {
+            mentionField.forceActiveFocus()
+            mentionField.selectAll()
+        }
+        onClosed: Qt.callLater(win.focusPage)
+
+        function edit() {
+            mentionField.text = backend.mentionNames.join(", ")
+            open()
+        }
+
+        function save() {
+            backend.mentionNames = mentionField.text.split(/[\s,;]+/)
+            close()
+        }
+
+        background: Rectangle {
+            color: theme.background
+            border.color: win.divider
+            radius: theme.radius
+        }
+
+        contentItem: ColumnLayout {
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            spacing: 12
+
+            Ink {
+                Layout.fillWidth: true
+                text: qsTr("Mention names")
+                font.pixelSize: win.textSize + 3
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+
+            Ink {
+                Layout.fillWidth: true
+                text: qsTr("Messages that name you, with or without @, are outlined, and their chats get an @ until you read them. Separate names with commas.")
+                color: win.quiet
+                wrapMode: Text.Wrap
+            }
+
+            Field {
+                id: mentionField
+                objectName: "mentionNamesField"
+                Layout.fillWidth: true
+                maximumLength: 400
+                placeholderText: "@nickname"
+                Accessible.name: qsTr("Mention names")
+                onAccepted: mentionDialog.save()
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Item { Layout.fillWidth: true }
+                Action {
+                    text: qsTr("Cancel")
+                    onClicked: mentionDialog.close()
+                }
+                Action {
+                    objectName: "saveMentionNamesButton"
+                    text: qsTr("Save")
+                    filled: true
+                    onClicked: mentionDialog.save()
                 }
             }
         }

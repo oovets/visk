@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QQueue>
+#include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
@@ -39,6 +40,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool live READ live NOTIFY liveChanged)
     // Whether conversations show avatars; kept between runs.
     Q_PROPERTY(bool showAvatars READ showAvatars WRITE setShowAvatars NOTIFY showAvatarsChanged)
+    // Your names or nicknames; a message naming one, with or without @, is a mention. Kept between runs.
+    Q_PROPERTY(QStringList mentionNames READ mentionNames WRITE setMentionNames NOTIFY mentionNamesChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr, const QString &telegramProgram = {});
@@ -62,6 +65,9 @@ public:
     bool live() const;
     bool showAvatars() const { return m_showAvatars; }
     void setShowAvatars(bool show);
+    QStringList mentionNames() const { return m_mentionNames; }
+    void setMentionNames(const QStringList &names);
+    bool mentionsMe(const QString &text) const;
 
     void setWindowActive(bool active);
     void restoreTelegram();
@@ -107,6 +113,7 @@ signals:
     void telegramChanged();
     void liveChanged();
     void showAvatarsChanged();
+    void mentionNamesChanged();
     void sendFailed(const QString &chatId, const QString &text, const QVariantMap &reply);
     void incomingNotification(const QString &chatId, const QString &title, const QString &body);
 
@@ -267,6 +274,9 @@ private:
     bool m_feedOpened = false;
     bool m_live = false;
     bool m_showAvatars = true;
+    QStringList m_mentionNames;
+    QRegularExpression m_mentionPattern;
+    QSet<QString> m_mentionedChats; // unread chats with a message that mentions you
     bool m_telegramAuthorized = false;
     bool m_telegramConnected = false;
     bool m_telegramConnecting = false;
