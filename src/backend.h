@@ -63,7 +63,7 @@ signals:
     void configuredChanged();
     void liveChanged();
     void sendFailed(const QString &chatId, const QString &text);
-    void incomingNotification(const QString &title, const QString &body);
+    void incomingNotification(const QString &chatId, const QString &title, const QString &body);
 
 private:
     enum class Error { None, InvalidAddress, Chats, Password, Messages, Send };

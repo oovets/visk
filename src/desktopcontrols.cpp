@@ -7,6 +7,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDBusReply>
+#include <QDBusServiceWatcher>
 #include <QIcon>
 #include <QMenu>
 #include <QQuickWindow>
@@ -23,10 +24,25 @@ constexpr auto notificationPath = "/org/freedesktop/Notifications";
 constexpr int activationTimeoutMs = 1500;
 constexpr int notificationTimeoutMs = 2000;
 constexpr qsizetype notificationPreviewLimit = 180;
+constexpr qsizetype notificationChatLimit = 256;
 
 }
 
-DesktopControls::DesktopControls(QObject *parent) : QObject(parent) {}
+DesktopControls::DesktopControls(QObject *parent)
+    : QObject(parent), m_notificationChats(notificationChatLimit) {
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+
+    bus.connect(notificationService, notificationPath, notificationService, "ActionInvoked", "us",
+                this, SLOT(notificationActionInvoked(uint,QString)));
+    bus.connect(notificationService, notificationPath, notificationService, "NotificationClosed", "uu",
+                this, SLOT(notificationClosed(uint,uint)));
+    // The next service owner can reuse IDs from the current daemon.
+    auto *watcher = new QDBusServiceWatcher(notificationService, bus,
+                                            QDBusServiceWatcher::WatchForUnregistration, this);
+    connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, &DesktopControls::clearNotificationChats);
+}
 
 DesktopControls::~DesktopControls() {
     if (!m_serviceRegistered)
@@ -102,17 +118,20 @@ void DesktopControls::attach(QQuickWindow *window, const QIcon &icon) {
     m_tray->show();
 }
 
-void DesktopControls::notifyIncoming(const QString &title, const QString &body) {
+void DesktopControls::notifyIncoming(const QString &chatId, const QString &title, const QString &body) {
     const auto bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
+    if (chatId.isEmpty() || !bus.isConnected())
         return;
 
     const auto capabilities = QDBusMessage::createMethodCall(
         notificationService, notificationPath, notificationService, "GetCapabilities");
     auto *call = new QDBusPendingCallWatcher(bus.asyncCall(capabilities, notificationTimeoutMs), this);
-    connect(call, &QDBusPendingCallWatcher::finished, this, [bus, title, body](QDBusPendingCallWatcher *finished) {
+    const auto generation = m_notificationGeneration;
+    connect(call, &QDBusPendingCallWatcher::finished, this, [this, bus, chatId, title, body, generation](QDBusPendingCallWatcher *finished) {
         const QDBusPendingReply<QStringList> supported = *finished;
         finished->deleteLater();
+        if (generation != m_notificationGeneration)
+            return;
 
         auto summary = title;
         auto preview = body;
@@ -131,9 +150,36 @@ void DesktopControls::notifyIncoming(const QString &title, const QString &body) 
         const QVariantMap hints{{"desktop-entry", "visk"}, {"category", "im.received"}};
         auto notification = QDBusMessage::createMethodCall(
             notificationService, notificationPath, notificationService, "Notify");
-        notification << "Visk" << 0u << "visk" << summary << preview << QStringList{} << hints << -1;
-        bus.asyncCall(notification, notificationTimeoutMs);
+        const QStringList actions{"default", tr("Open conversation")};
+        notification << "Visk" << 0u << "visk" << summary << preview << actions << hints << -1;
+        auto *posted = new QDBusPendingCallWatcher(bus.asyncCall(notification, notificationTimeoutMs), this);
+        connect(posted, &QDBusPendingCallWatcher::finished, this, [this, chatId, generation](QDBusPendingCallWatcher *finished) {
+            const QDBusPendingReply<uint> result = *finished;
+            finished->deleteLater();
+            if (generation != m_notificationGeneration || result.isError() || !result.value())
+                return;
+
+            m_notificationChats.insert(result.value(), new QString(chatId));
+        });
     });
+}
+
+void DesktopControls::clearNotificationChats() {
+    ++m_notificationGeneration;
+    m_notificationChats.clear();
+}
+
+void DesktopControls::notificationActionInvoked(uint id, const QString &action) {
+    if (action != "default")
+        return;
+
+    const std::unique_ptr<QString> chatId(m_notificationChats.take(id));
+    if (chatId)
+        emit notificationChatRequested(*chatId);
+}
+
+void DesktopControls::notificationClosed(uint id, uint) {
+    m_notificationChats.remove(id);
 }
 
 void DesktopControls::retranslate() {

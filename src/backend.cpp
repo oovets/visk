@@ -1126,7 +1126,7 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
         const auto chat = m_chatData.constFind(chatId);
         sender = chat == m_chatData.cend() ? chatId.section(';', 2) : chatName(chat->details);
     }
-    emit incomingNotification(sender.simplified(), body);
+    emit incomingNotification(chatId, sender.simplified(), body);
     return unreadChanged;
 }
 

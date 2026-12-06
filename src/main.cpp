@@ -138,6 +138,10 @@ int main(int argc, char *argv[]) {
 
     if (shot.isEmpty()) {
         QObject::connect(&backend, &Backend::incomingNotification, &desktop, &DesktopControls::notifyIncoming);
+        QObject::connect(&backend, &Backend::configuredChanged, &desktop, &DesktopControls::clearNotificationChats);
+        QObject::connect(&desktop, &DesktopControls::notificationChatRequested, window, [window](const QString &id) {
+            QMetaObject::invokeMethod(window, "openNotificationChat", Q_ARG(QVariant, QVariant(id)));
+        });
         connection.load();
     } else {
         // Offscreen previews may use a loopback fixture but never the user's

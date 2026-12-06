@@ -50,8 +50,9 @@ a desktop keyring that supports Secret Service.
 
 Closing the chat window hides Visk in the system tray while it keeps receiving
 messages. New messages show up in your desktop notifications when you are away
-from their conversation. Click Visk’s tray icon to show it again, or choose
-**Quit Visk** from the tray menu to exit.
+from their conversation. Click an active notification to open its conversation.
+Click Visk’s tray icon to show the app again, or choose **Quit Visk** from the
+tray menu to exit.
 
 Bind `visk --toggle` to a global shortcut to show or hide Visk. On Omarchy with
 Lua bindings, add a line like this to `~/.config/hypr/bindings.lua`. Use the full

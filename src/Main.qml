@@ -65,6 +65,21 @@ ApplicationWindow {
         win.focusPage()
     }
 
+    function openNotificationChat(id) {
+        if (!id || win.quitting)
+            return
+        win.showChat(id)
+        if (backend.chatId !== id)
+            return
+
+        win.closeImageViewer(false)
+        win.editingConnection = false
+        help.close()
+        discardDialog.close()
+        win.showVisk()
+        win.focusPage()
+    }
+
     function showList() {
         win.editingConnection = false
         backend.closeChat()
@@ -941,21 +956,10 @@ ApplicationWindow {
                                 wrapMode: TextEdit.Wrap
                                 textFormat: TextEdit.PlainText
                                 font.pixelSize: win.textSize
-                                readonly property string hint: qsTr("Message")
-                                Accessible.name: hint
+                                Accessible.name: qsTr("Message")
                                 color: theme.foreground
                                 selectByMouse: true
                                 background: null
-
-                                Ink {
-                                    x: composer.leftPadding
-                                    y: composer.topPadding + 1
-                                    width: composer.width - composer.leftPadding - composer.rightPadding
-                                    text: composer.hint
-                                    color: win.quiet
-                                    elide: Text.ElideRight
-                                    visible: !composer.text && !composer.inputMethodComposing
-                                }
 
                                 onTextChanged: {
                                     if (backend.chatId) {

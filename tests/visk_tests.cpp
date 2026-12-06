@@ -542,7 +542,7 @@ private slots:
         entry.insert("text", "Tea & cake");
         server.publish(entry);
         QTRY_COMPARE(notifications.size(), 1);
-        QCOMPARE(notifications.first(), (QVariantList{QString("Nora"), QString("Tea & cake")}));
+        QCOMPARE(notifications.first(), (QVariantList{other, QString("Nora"), QString("Tea & cake")}));
         QVERIFY(chatRow(backend, other).value("unread").toBool());
 
         entry.insert("guid", "second-notification");
@@ -1046,6 +1046,8 @@ private slots:
         AttachmentImages attachmentImages(backend);
         ConnectionSettings connection;
         BlueBubblesFixture server;
+        const QString notificationChat = "iMessage;-;notification@example.invalid";
+        server.chats.append(BlueBubblesFixture::conversation(notificationChat, "Notification chat"));
         const QString link = "https://example.invalid/page?q=one&next=two";
         auto withPhoto = BlueBubblesFixture::message("initial", link, 1700000008000LL);
         withPhoto.insert("handle", QJsonObject{{"displayName", "Nora"}});
@@ -1085,7 +1087,10 @@ private slots:
         QVERIFY(address && address->isVisible());
         QVERIFY(password && password->isVisible());
         QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
-        QTRY_VERIFY(backend.chats().size() == 1 && backend.live() && !backend.loading());
+        QTRY_VERIFY(backend.chats().size() == 2 && backend.live() && !backend.loading());
+        const auto openNotificationChat = [window](const QString &id) {
+            return QMetaObject::invokeMethod(window, "openNotificationChat", Q_ARG(QVariant, QVariant(id)));
+        };
         const auto frameColor = [&window](const QString &name) {
             const auto *background = item(window->contentItem(), name);
             const auto *border = background ? background->property("border").value<QObject *>() : nullptr;
@@ -1148,6 +1153,20 @@ private slots:
         QVERIFY(attachmentImages.fullSource().isEmpty());
         QTRY_VERIFY(composer->hasActiveFocus());
 
+        const auto *reopenedThumbnail = item(window->contentItem(), "inlineMessageImage", true);
+        QVERIFY(reopenedThumbnail);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          reopenedThumbnail->mapToScene(thumbnailCenter).toPoint());
+        QTRY_VERIFY(viewer->isVisible() && !window->isVisible());
+        QVERIFY(openNotificationChat(notificationChat));
+        QTRY_VERIFY(!viewer->isVisible() && window->isVisible());
+        QCOMPARE(backend.chatId(), notificationChat);
+        QVERIFY(attachmentImages.fullSource().isEmpty());
+        QVERIFY(openNotificationChat(BlueBubblesFixture::chatId));
+        QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QTRY_VERIFY(!backend.loading());
+        QTRY_VERIFY(composer->hasActiveFocus());
+
         QTRY_VERIFY(item(window->contentItem(), "messageReactions"));
         auto *reactions = item(window->contentItem(), "messageReactions");
         QTRY_VERIFY(reactions->isVisible());
@@ -1207,8 +1226,10 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                           hide->mapToScene(QPointF(hide->width() / 2, hide->height() / 2)).toPoint());
         QTRY_VERIFY(!window->isVisible() && backend.live());
-        window->show();
-        window->requestActivate();
+        QVERIFY(openNotificationChat(notificationChat));
+        QTRY_VERIFY(window->isVisible());
+        QCOMPARE(backend.chatId(), notificationChat);
+        QVERIFY(openNotificationChat(BlueBubblesFixture::chatId));
         QVERIFY(QTest::qWaitForWindowActive(window));
         QCOMPARE(composer->property("text").toString(), QString("Draft"));
 

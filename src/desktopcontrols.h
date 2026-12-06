@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QCache>
 #include <QObject>
 #include <QPointer>
 
@@ -23,7 +24,11 @@ public:
 
     Startup start(bool toggle);
     void attach(QQuickWindow *window, const QIcon &icon);
-    void notifyIncoming(const QString &title, const QString &body);
+    void notifyIncoming(const QString &chatId, const QString &title, const QString &body);
+    void clearNotificationChats();
+
+signals:
+    void notificationChatRequested(const QString &chatId);
 
 public slots:
     void retranslate();
@@ -42,4 +47,10 @@ private:
     QAction *m_quitAction = nullptr;
     PendingVisibility m_pending = PendingVisibility::None;
     bool m_serviceRegistered = false;
+    quint64 m_notificationGeneration = 0;
+    QCache<uint, QString> m_notificationChats;
+
+private slots:
+    void notificationActionInvoked(uint id, const QString &action);
+    void notificationClosed(uint id, uint reason);
 };
