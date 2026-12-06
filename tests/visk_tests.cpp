@@ -604,6 +604,116 @@ private slots:
         QCOMPARE(backend.messages().last().toMap().value("id").toString(), QString("sent-2"));
     }
 
+    void backendKeepsSplitChatsIndependent() {
+        BlueBubblesFixture server;
+        const QString first = BlueBubblesFixture::chatId;
+        const QString second = "iMessage;-;split@example.invalid";
+        const QString third = "iMessage;-;third@example.invalid";
+        auto firstMessage = server.history.value(first).first().toObject();
+        firstMessage.insert("attachments", QJsonArray{QJsonObject{{"guid", "at_first"}, {"mimeType", "image/png"}}});
+        server.history[first] = {firstMessage};
+        auto secondMessage = BlueBubblesFixture::message("second-history", "Second history");
+        secondMessage.insert("attachments", QJsonArray{QJsonObject{{"guid", "at_second"}, {"mimeType", "image/png"}}});
+        server.history[second] = {secondMessage};
+        server.chats.append(BlueBubblesFixture::conversation(second, "Second", secondMessage));
+        server.chats.append(BlueBubblesFixture::conversation(third, "Third"));
+        const auto png = samplePng();
+        QVERIFY(!png.isEmpty());
+        server.attachmentBodies = {{"at_first", png}, {"at_second", png}};
+        server.deferSend = true;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QSignalSpy notifications(&backend, &Backend::incomingNotification);
+        backend.setWindowActive(true);
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && server.canPublish() && backend.chats().size() == 3);
+        QVERIFY(!backend.openSplit(second));
+        backend.openChat(first);
+        QVERIFY(!backend.openSplit(first));
+        QVERIFY(backend.openSplit(second));
+        QVERIFY(!backend.openSplit(third));
+        QCOMPARE(backend.chatId(), second);
+
+        const auto paneIds = [&backend] {
+            QStringList ids;
+            for (const auto &pane : backend.panes())
+                ids.append(pane.toMap().value("id").toString());
+            return ids;
+        };
+        const auto paneMessageIds = [&backend](qsizetype index) {
+            QStringList ids;
+            const auto messages = backend.panes().value(index).toMap().value("messages").toList();
+            for (const auto &message : messages)
+                ids.append(message.toMap().value("id").toString());
+            return ids;
+        };
+        QCOMPARE(paneIds(), (QStringList{first, second}));
+        QTRY_COMPARE(server.historyRequests.value(first), 1);
+        QTRY_COMPARE(server.historyRequests.value(second), 1);
+        QTRY_VERIFY(!backend.panes().value(0).toMap().value("loading").toBool() && !backend.loading());
+        QCOMPARE(paneMessageIds(0), QStringList{"initial"});
+        QCOMPARE(paneMessageIds(1), QStringList{"second-history"});
+
+        QByteArray firstPhoto;
+        QByteArray secondPhoto;
+        QVERIFY(backend.fetchImage("at_first", [&](QByteArray bytes) { firstPhoto = bytes; }));
+        QVERIFY(backend.fetchImage("at_second", [&](QByteArray bytes) { secondPhoto = bytes; }));
+        QTRY_COMPARE(firstPhoto, png);
+        QTRY_COMPARE(secondPhoto, png);
+
+        const auto publish = [&](const QString &chatId, const QString &id) {
+            auto message = BlueBubblesFixture::message(id, id, QDateTime::currentMSecsSinceEpoch());
+            message.insert("chatGuid", chatId);
+            server.publish(message);
+        };
+        publish(first, "arrived-first");
+        publish(second, "arrived-second");
+        QTRY_COMPARE(paneMessageIds(0), (QStringList{"initial", "arrived-first"}));
+        QTRY_COMPARE(paneMessageIds(1), (QStringList{"second-history", "arrived-second"}));
+        QVERIFY(notifications.isEmpty());
+        QVERIFY(!chatRow(backend, first).value("unread").toBool());
+        QVERIFY(!chatRow(backend, second).value("unread").toBool());
+
+        QVERIFY(backend.send("Only to the second chat"));
+        backend.openChat(first);
+        QCOMPARE(backend.chatId(), first);
+        QCOMPARE(paneIds(), (QStringList{first, second}));
+        QTRY_COMPARE(server.sends, 1);
+        QCOMPARE(server.sent.value("chatGuid").toString(), second);
+        QCOMPARE(backend.messages().last().toMap().value("text").toString(), QString("arrived-first"));
+        server.completeSend();
+        QTRY_VERIFY(!backend.sending());
+        QCOMPARE(server.historyRequests.value(first), 1);
+        QCOMPARE(server.historyRequests.value(second), 1);
+
+        backend.setConversationsVisible(false);
+        publish(first, "arrived-during-picker");
+        QTRY_COMPARE(notifications.size(), 1);
+        QCOMPARE(notifications.takeFirst().first().toString(), first);
+        QVERIFY(chatRow(backend, first).value("unread").toBool());
+        backend.setConversationsVisible(true);
+        QVERIFY(!chatRow(backend, first).value("unread").toBool());
+
+        backend.setWindowActive(false);
+        publish(second, "arrived-while-hidden");
+        QTRY_COMPARE(notifications.size(), 1);
+        QCOMPARE(notifications.first().first().toString(), second);
+        QVERIFY(chatRow(backend, second).value("unread").toBool());
+
+        backend.openChat(third);
+        QCOMPARE(paneIds(), (QStringList{third, second}));
+        QCOMPARE(backend.chatId(), third);
+        QVERIFY(!backend.fetchImage("at_first", [](QByteArray) {}));
+        backend.openChat(second);
+        backend.closeSplit();
+        QCOMPARE(paneIds(), QStringList{second});
+        QCOMPARE(backend.chatId(), second);
+        QCOMPARE(server.historyRequests.value(second), 1);
+        backend.closeChat();
+        QVERIFY(backend.panes().isEmpty());
+    }
+
     void backendResolvesContactNamesWithoutChatParticipants() {
         BlueBubblesFixture server;
         const QString phone = "+12025550110";
@@ -1048,6 +1158,9 @@ private slots:
         BlueBubblesFixture server;
         const QString notificationChat = "iMessage;-;notification@example.invalid";
         server.chats.append(BlueBubblesFixture::conversation(notificationChat, "Notification chat"));
+        server.history[notificationChat] = {
+            BlueBubblesFixture::message("second-chat", "A different conversation"),
+        };
         const QString link = "https://example.invalid/page?q=one&next=two";
         auto withPhoto = BlueBubblesFixture::message("initial", link, 1700000008000LL);
         withPhoto.insert("handle", QJsonObject{{"displayName", "Nora"}});
@@ -1232,6 +1345,41 @@ private slots:
         QVERIFY(openNotificationChat(BlueBubblesFixture::chatId));
         QVERIFY(QTest::qWaitForWindowActive(window));
         QCOMPARE(composer->property("text").toString(), QString("Draft"));
+
+        const auto singleChatSize = window->size();
+        QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
+        QTRY_VERIFY(list->isVisible() && search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!list->isVisible() && composer->hasActiveFocus());
+        QCOMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QCOMPARE(backend.panes().size(), 1);
+
+        QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
+        QTRY_VERIFY(list->isVisible() && search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(backend.chatId(), notificationChat);
+        QTRY_COMPARE(backend.panes().size(), 2);
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QCOMPARE(composer->property("text").toString(), QString());
+        QCOMPARE(window->size(), singleChatSize);
+        auto *firstList = item(window->contentItem(), "messageList", true);
+        auto *secondList = item(window->contentItem(), "secondMessageList", true);
+        QVERIFY(firstList && secondList);
+        QTRY_VERIFY(firstList->height() > 0 && secondList->height() > 0);
+        QVERIFY(firstList->mapToScene(QPointF(0, firstList->height())).y() <= secondList->mapToScene({}).y());
+
+        auto *firstHeader = item(window->contentItem(), "firstPaneHeader", true);
+        QVERIFY(firstHeader);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          firstHeader->mapToScene(QPointF(firstHeader->width() / 2, firstHeader->height() / 2)).toPoint());
+        QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QCOMPARE(composer->property("text").toString(), QString("Draft"));
+        QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
+        QTRY_COMPARE(backend.panes().size(), 1);
+        QTRY_VERIFY(!item(window->contentItem(), "secondMessageList", true));
+        QCOMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
+        QCOMPARE(window->size(), singleChatSize);
 
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);

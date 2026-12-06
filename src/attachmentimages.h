@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QQueue>
 #include <QSet>
+#include <QStringList>
 #include <QThreadPool>
 #include <QUrl>
 
@@ -42,7 +43,7 @@ private:
     class Provider;
 
     void reset();
-    void discardQueued();
+    void updateOpenConversations();
     void startQueued();
     void decode(const QString &id, quint64 generation, QByteArray bytes);
     void complete(const QString &id, quint64 generation, QImage image);
@@ -55,7 +56,7 @@ private:
 
     Backend &m_backend;
     const std::shared_ptr<Cache> m_cache;
-    QString m_chatId;
+    QStringList m_paneIds;
     QQueue<QString> m_queued;
     QSet<QString> m_pending;
     QQueue<QString> m_failureOrder;

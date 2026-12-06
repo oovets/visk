@@ -113,20 +113,11 @@ private:
 };
 
 AttachmentImages::AttachmentImages(Backend &backend, QObject *parent)
-    : QObject(parent), m_backend(backend), m_cache(std::make_shared<Cache>()), m_chatId(backend.chatId()) {
+    : QObject(parent), m_backend(backend), m_cache(std::make_shared<Cache>()), m_paneIds(backend.paneIds()) {
     m_workers.setMaxThreadCount(1);
     m_workers.setExpiryTimeout(7500);
     connect(&backend, &Backend::configuredChanged, this, &AttachmentImages::reset);
-    connect(&backend, &Backend::chatChanged, this, [this] {
-        const auto chat = m_backend.chatId();
-        if (m_chatId == chat)
-            return;
-        m_chatId = chat;
-        discardQueued();
-        m_failureOrder.clear();
-        m_failures.clear();
-        closeFull();
-    });
+    connect(&backend, &Backend::panesChanged, this, &AttachmentImages::updateOpenConversations);
 }
 
 AttachmentImages::~AttachmentImages() {
@@ -180,9 +171,24 @@ void AttachmentImages::reset() {
     m_cache->images.clear();
 }
 
-void AttachmentImages::discardQueued() {
-    while (!m_queued.isEmpty())
-        m_pending.remove(m_queued.dequeue());
+void AttachmentImages::updateOpenConversations() {
+    const auto paneIds = m_backend.paneIds();
+    if (paneIds == m_paneIds)
+        return;
+    m_paneIds = paneIds;
+
+    for (auto it = m_queued.begin(); it != m_queued.end();) {
+        if (m_backend.hasImageAttachment(*it)) {
+            ++it;
+        } else {
+            m_pending.remove(*it);
+            it = m_queued.erase(it);
+        }
+    }
+    m_failureOrder.clear();
+    m_failures.clear();
+    if (!m_fullId.isEmpty() && !m_backend.hasImageAttachment(m_fullId))
+        closeFull();
 }
 
 void AttachmentImages::startQueued() {

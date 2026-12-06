@@ -46,6 +46,10 @@ a desktop keyring that supports Secret Service.
 - Click a link to open it in your browser. Click a photo to open it fullscreen,
   choose **100%** for original size, and press **Esc** to return to the chat.
 
+Press **Ctrl+D** in a chat to choose a second conversation. Both chats appear
+in the same window, one above the other. Click a chat’s header to write in that
+chat. Press **Ctrl+D** again to return to the selected conversation.
+
 ## Tray and global shortcut
 
 Closing the chat window hides Visk in the system tray while it keeps receiving
@@ -70,6 +74,7 @@ o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
 | Enter | Open the selected conversation or send a message |
 | Shift+Enter | Insert a line break |
 | Ctrl+K | Find a conversation |
+| Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
 | Ctrl+Shift+R | Reload the current view |
 | Ctrl+T | Show or hide message timestamps |

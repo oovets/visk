@@ -30,7 +30,9 @@ ApplicationWindow {
     readonly property color raised: blend(theme.foreground, 0.065)
     readonly property color hovered: blend(theme.foreground, 0.105)
     readonly property color tint: blend(theme.accent, 0.18)
-    readonly property bool inChat: backend.chatId !== "" && !setupVisible
+    readonly property var panes: backend.panes
+    readonly property bool splitOpen: panes.length > 1
+    readonly property bool inChat: backend.chatId !== "" && !setupVisible && !choosingSplit
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
     readonly property bool popupOpen: help.visible || discardDialog.visible
     readonly property bool imageViewerOpen: fullImageWindow.visible
@@ -38,6 +40,7 @@ ApplicationWindow {
     property bool quitting: false
     property bool showTimestamps: true
     property bool showReactions: true
+    property bool choosingSplit: false
     property var drafts: Object.create(null)
     property string lastDraftChat: ""
     property string displayedChat: ""
@@ -65,9 +68,38 @@ ApplicationWindow {
         win.focusPage()
     }
 
+    function selectChat(id) {
+        if (!win.choosingSplit) {
+            win.showChat(id)
+            return
+        }
+        if (backend.openSplit(id))
+            win.cancelSplitChoice()
+    }
+
+    function toggleSplit() {
+        if (win.choosingSplit) {
+            win.cancelSplitChoice()
+        } else if (win.splitOpen) {
+            backend.closeSplit()
+            win.focusPage()
+        } else if (win.inChat) {
+            win.choosingSplit = true
+            search.clear()
+            chatList.currentIndex = 0
+            win.focusPage()
+        }
+    }
+
+    function cancelSplitChoice() {
+        win.choosingSplit = false
+        win.focusPage()
+    }
+
     function openNotificationChat(id) {
         if (!id || win.quitting)
             return
+        win.choosingSplit = false
         win.showChat(id)
         if (backend.chatId !== id)
             return
@@ -82,6 +114,7 @@ ApplicationWindow {
 
     function showList() {
         win.editingConnection = false
+        win.choosingSplit = false
         backend.closeChat()
         win.focusPage()
     }
@@ -181,7 +214,10 @@ ApplicationWindow {
             discardDialog.close()
         }
     }
-    onInChatChanged: Qt.callLater(win.focusPage)
+    onInChatChanged: {
+        backend.setConversationsVisible(inChat)
+        Qt.callLater(win.focusPage)
+    }
     onSetupVisibleChanged: Qt.callLater(win.focusPage)
 
     Connections {
@@ -192,7 +228,8 @@ ApplicationWindow {
                 return
             win.displayedChat = backend.chatId
             composer.text = win.drafts[backend.chatId] || ""
-            messageList.positionViewAtBeginning()
+            if (!backend.chatId)
+                win.choosingSplit = false
         }
 
         function onSendFailed(chatId, text) {
@@ -225,9 +262,14 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+T"; enabled: !win.popupOpen; onActivated: win.showTimestamps = !win.showTimestamps }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.popupOpen; onActivated: win.showReactions = !win.showReactions }
     Shortcut {
+        sequence: "Ctrl+D"
+        enabled: !win.popupOpen && (win.inChat || win.choosingSplit)
+        onActivated: win.toggleSplit()
+    }
+    Shortcut {
         sequence: "Ctrl+K"
         enabled: backend.configured && !win.popupOpen
-        onActivated: win.showList()
+        onActivated: win.choosingSplit ? win.focusPage() : win.showList()
     }
     Shortcut {
         sequence: "Ctrl+Shift+R"
@@ -241,6 +283,8 @@ ApplicationWindow {
                 discardDialog.close()
             else if (help.visible)
                 help.close()
+            else if (win.choosingSplit)
+                win.cancelSplitChoice()
             else if (win.inChat || (win.editingConnection && backend.configured))
                 win.showList()
             else
@@ -418,6 +462,296 @@ ApplicationWindow {
         }
     }
 
+
+    component ConversationPane: ColumnLayout {
+        id: pane
+        required property var paneData
+        property bool second: false
+        readonly property string chatId: paneData.id || ""
+        readonly property bool active: chatId !== "" && backend.chatId === chatId
+        property var displayedMessages: []
+        property string displayedId: ""
+        property double displayedRevision: -1
+
+        objectName: second ? "secondConversationPane" : "firstConversationPane"
+        spacing: 0
+
+        function updateMessages() {
+            const id = pane.paneData.id || ""
+            const revision = pane.paneData.messageRevision || 0
+            if (id === pane.displayedId && revision === pane.displayedRevision)
+                return
+
+            const changedChat = id !== pane.displayedId
+            pane.displayedId = id
+            pane.displayedRevision = revision
+            pane.displayedMessages = (pane.paneData.messages || []).slice().reverse()
+            if (changedChat && messageList)
+                messageList.positionViewAtBeginning()
+        }
+
+        onPaneDataChanged: updateMessages()
+        Component.onCompleted: updateMessages()
+
+        AbstractButton {
+            id: paneHeader
+            objectName: pane.second ? "secondPaneHeader" : "firstPaneHeader"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.max(26, win.textSize + 10)
+            visible: win.splitOpen
+            text: pane.paneData.title || ""
+            hoverEnabled: true
+            leftPadding: 13
+            rightPadding: 13
+            Accessible.description: pane.active ? qsTr("Active conversation") : ""
+            onClicked: win.showChat(pane.chatId)
+
+            contentItem: Ink {
+                text: paneHeader.text
+                color: pane.active ? theme.foreground : win.quiet
+                font.pixelSize: Math.max(11, win.textSize - 1)
+                font.weight: Font.DemiBold
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+
+            background: Rectangle {
+                color: pane.active ? win.tint : paneHeader.hovered ? win.hovered : win.raised
+                border.width: paneHeader.activeFocus ? 1 : 0
+                border.color: theme.accent
+
+                Rectangle {
+                    visible: pane.active
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.topMargin: 5
+                    anchors.bottomMargin: 5
+                    width: 2
+                    color: theme.accent
+                }
+            }
+        }
+
+        ListView {
+            id: messageList
+            objectName: pane.second ? "secondMessageList" : "messageList"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: 13
+            Layout.rightMargin: 13
+            Layout.topMargin: win.splitOpen ? 4 : 7
+            Layout.bottomMargin: win.splitOpen ? 4 : 7
+            clip: true
+            spacing: win.splitOpen ? 5 : 8
+            topMargin: 4
+            bottomMargin: 4
+            cacheBuffer: 150
+            verticalLayoutDirection: ListView.BottomToTop
+            model: pane.displayedMessages
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            delegate: Item {
+                id: messageRow
+                required property var modelData
+                readonly property bool outgoing: modelData.mine
+                readonly property var images: modelData.images || []
+                readonly property var reactions: modelData.reactions || []
+                readonly property string styledBody: modelData.styledText || ""
+                readonly property var reply: modelData.reply || ({})
+                width: messageList.width
+                height: messageBody.height
+
+                Column {
+                    id: messageBody
+                    anchors.left: messageRow.outgoing ? undefined : parent.left
+                    anchors.right: messageRow.outgoing ? parent.right : undefined
+                    width: Math.max(messageBubble.width, messageQuote.width)
+                    spacing: 4
+
+                    Ink {
+                        width: parent.width
+                        text: messageRow.modelData.sender || ""
+                        visible: text !== "" && !messageRow.outgoing
+                        color: win.quiet
+                        font.pixelSize: Math.max(10, win.textSize - 2)
+                        elide: Text.ElideRight
+                    }
+
+                    Item {
+                        id: messageQuote
+                        objectName: "messageReply"
+                        visible: quoteText.text !== ""
+                        width: quoteText.text === "" ? 0
+                             : Math.min(messageRow.width * 0.86,
+                                        Math.max(messageBubble.width, quoteSender.implicitWidth + 8,
+                                                 quoteText.implicitWidth + 8))
+                        implicitHeight: quoteContent.implicitHeight
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: 2
+                            radius: 1
+                            color: win.divider
+                        }
+
+                        Column {
+                            id: quoteContent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 8
+
+                            Ink {
+                                id: quoteSender
+                                objectName: "messageReplySender"
+                                width: parent.width
+                                visible: text !== ""
+                                text: (messageRow.reply.sender || "").replace(/\s+/g, " ").trim()
+                                color: win.quiet
+                                font.pixelSize: Math.max(10, win.textSize - 2)
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Ink {
+                                id: quoteText
+                                objectName: "messageReplyText"
+                                width: parent.width
+                                text: messageRow.reply.text || ""
+                                color: win.quiet
+                                font.pixelSize: Math.max(10, win.textSize - 2)
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: messageBubble
+                        objectName: "messageBubble"
+                        width: Math.min(messageRow.width * 0.86,
+                                        Math.max(messageRow.images.length ? 248 : 54, bubbleText.implicitWidth + 20))
+                        x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
+                        implicitHeight: bubbleContent.implicitHeight + 15
+                        color: messageRow.outgoing ? win.tint : win.raised
+                        radius: Math.max(8, Math.min(theme.radius, 12))
+
+                        Column {
+                            id: bubbleContent
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            anchors.topMargin: 7
+                            spacing: 7
+
+                            Ink {
+                                id: bubbleText
+                                objectName: "messageBodyText"
+                                width: parent.width
+                                visible: text !== ""
+                                textFormat: messageRow.styledBody ? Text.StyledText : Text.PlainText
+                                text: messageRow.styledBody || messageRow.modelData.text || ""
+                                wrapMode: Text.Wrap
+                                linkColor: theme.accent
+                                onLinkActivated: link => backend.openLink(link)
+                                HoverHandler {
+                                    cursorShape: bubbleText.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                }
+                            }
+
+                            Repeater {
+                                model: messageRow.images
+                                delegate: InlineAttachment {
+                                    id: tileDelegate
+                                    required property string modelData
+                                    attachmentId: modelData
+                                    width: bubbleContent.width
+                                    nearViewport: {
+                                        if (!messageRow || !messageBody || !messageBubble || !bubbleContent
+                                             || !tileDelegate || !messageList)
+                                            return false
+                                        const top = messageRow.y + messageBody.y + messageBubble.y
+                                                    + bubbleContent.y + tileDelegate.y
+                                        const start = messageList.contentY - messageList.cacheBuffer
+                                        const end = messageList.contentY + messageList.height + messageList.cacheBuffer
+                                        return top + height >= start && top <= end
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Flow {
+                        objectName: "messageReactions"
+                        visible: win.showReactions && messageRow.reactions.length > 0
+                        width: messageRow.width * 0.86
+                        x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
+                        layoutDirection: messageRow.outgoing ? Qt.RightToLeft : Qt.LeftToRight
+                        spacing: 4
+                        Accessible.name: qsTr("Reactions")
+                        Accessible.role: Accessible.Grouping
+
+                        Repeater {
+                            model: win.showReactions ? messageRow.reactions : []
+                            delegate: Rectangle {
+                                id: reactionChip
+                                required property var modelData
+                                implicitWidth: reactionText.implicitWidth + 12
+                                implicitHeight: Math.max(19, reactionText.implicitHeight + 4)
+                                radius: Math.min(theme.radius, 8)
+                                color: win.raised
+                                Accessible.name: reactionText.text
+                                Accessible.role: Accessible.StaticText
+
+                                Ink {
+                                    id: reactionText
+                                    anchors.centerIn: parent
+                                    font.pixelSize: Math.max(11, win.textSize - 1)
+                                    Accessible.ignored: true
+                                    text: {
+                                        const reaction = reactionChip.modelData
+                                        if (reaction.count > 1)
+                                            return reaction.emoji + " " + reaction.count.toLocaleString(
+                                                Qt.locale(translator.language), "f", 0)
+                                        return reaction.emoji
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Ink {
+                        objectName: "messageTimestamp"
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: {
+                            const time = messageRow.modelData.time
+                            return time && !isNaN(time.getTime())
+                                   ? time.toLocaleTimeString(Qt.locale(translator.language), Locale.ShortFormat)
+                                   : ""
+                        }
+                        visible: win.showTimestamps && text !== ""
+                        color: win.quiet
+                        font.pixelSize: Math.max(10, win.textSize - 2)
+                        horizontalAlignment: messageRow.outgoing ? Text.AlignRight : Text.AlignLeft
+                    }
+                }
+            }
+
+            Ink {
+                visible: messageList.count === 0
+                anchors.centerIn: parent
+                width: parent.width - 14
+                text: pane.paneData.loading ? qsTr("Loading messages…") : qsTr("No messages yet")
+                color: win.quiet
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
     Rectangle {
         anchors.fill: parent
         color: theme.background
@@ -442,15 +776,15 @@ ApplicationWindow {
             spacing: 6
 
             Action {
-                visible: win.inChat || (win.editingConnection && backend.configured)
+                visible: win.inChat || win.choosingSplit || (win.editingConnection && backend.configured)
                 text: win.rightToLeft ? "›" : "‹"
                 description: qsTr("Conversations")
                 iconSize: win.textSize + 10
-                onClicked: win.showList()
+                onClicked: win.choosingSplit ? win.cancelSplitChoice() : win.showList()
             }
 
             LiveDot {
-                visible: !win.inChat && !(win.editingConnection && backend.configured)
+                visible: !win.inChat && !win.choosingSplit && !(win.editingConnection && backend.configured)
                 Layout.leftMargin: 4
                 Layout.rightMargin: 5
                 Layout.preferredHeight: 8
@@ -459,7 +793,8 @@ ApplicationWindow {
 
             Ink {
                 Layout.fillWidth: true
-                text: win.inChat ? backend.chatTitle : "Visk"
+                text: win.choosingSplit ? qsTr("Choose a second conversation")
+                      : win.inChat && !win.splitOpen ? backend.chatTitle : "Visk"
                 font.weight: Font.DemiBold
                 font.pixelSize: win.textSize + 2
                 elide: Text.ElideRight
@@ -473,8 +808,38 @@ ApplicationWindow {
             }
 
             Action {
+                objectName: "splitButton"
+                visible: win.inChat
+                description: win.splitOpen ? qsTr("Close split view") : qsTr("Split view")
+                onClicked: win.toggleSplit()
+
+                contentItem: Item {
+                    implicitWidth: 16
+                    implicitHeight: 16
+
+                    Rectangle {
+                        id: splitIcon
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 14
+                        radius: 2
+                        color: "transparent"
+                        border.color: win.splitOpen ? theme.accent : theme.foreground
+                        border.width: 1
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: splitIcon.width - 2
+                            height: 1
+                            color: splitIcon.border.color
+                        }
+                    }
+                }
+            }
+
+            Action {
                 objectName: "settingsButton"
-                visible: backend.configured && !win.setupVisible && !win.inChat
+                visible: backend.configured && !win.setupVisible && !win.inChat && !win.choosingSplit
                 enabled: !backend.sending
                 text: "⋯"
                 description: qsTr("Connection settings")
@@ -597,8 +962,9 @@ ApplicationWindow {
 
                         readonly property var visibleChats: {
                             const term = search.text.trim().toLocaleLowerCase()
-                            return term ? backend.chats.filter(chat => chat.title.toLocaleLowerCase().includes(term))
-                                        : backend.chats
+                            return backend.chats.filter(chat =>
+                                (!win.choosingSplit || chat.id !== backend.chatId)
+                                && (!term || chat.title.toLocaleLowerCase().includes(term)))
                         }
                         model: visibleChats
                         Keys.onReturnPressed: chatList.openSelection()
@@ -606,7 +972,7 @@ ApplicationWindow {
                         function openSelection() {
                             const chat = visibleChats[Math.max(0, currentIndex)]
                             if (chat)
-                                win.showChat(chat.id)
+                                win.selectChat(chat.id)
                         }
 
                         delegate: AbstractButton {
@@ -625,7 +991,7 @@ ApplicationWindow {
                             Accessible.description: [service, unread ? qsTr("Unread") : ""].filter(Boolean).join(" · ")
                             onClicked: {
                                 chatList.currentIndex = index
-                                win.showChat(modelData.id)
+                                win.selectChat(modelData.id)
                             }
                             background: Rectangle {
                                 radius: Math.min(theme.radius, 8)
@@ -703,222 +1069,27 @@ ApplicationWindow {
                     anchors.fill: parent
                     spacing: 0
 
-                    ListView {
-                        id: messageList
-                        objectName: "messageList"
+                    ConversationPane {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        Layout.leftMargin: 13
-                        Layout.rightMargin: 13
-                        Layout.topMargin: 7
-                        Layout.bottomMargin: 7
-                        clip: true
-                        spacing: 8
-                        topMargin: 4
-                        bottomMargin: 4
-                        cacheBuffer: 150
-                        verticalLayoutDirection: ListView.BottomToTop
-                        model: backend.messages.slice().reverse()
-                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        Layout.preferredHeight: 1
+                        paneData: win.panes[0] || ({})
+                    }
 
-                        delegate: Item {
-                            id: messageRow
-                            required property var modelData
-                            readonly property bool outgoing: modelData.mine
-                            readonly property var images: modelData.images || []
-                            readonly property var reactions: modelData.reactions || []
-                            readonly property string styledBody: modelData.styledText || ""
-                            readonly property var reply: modelData.reply || ({})
-                            width: messageList.width
-                            height: messageBody.height
+                    Rectangle {
+                        visible: win.splitOpen
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: win.divider
+                    }
 
-                            Column {
-                                id: messageBody
-                                anchors.left: messageRow.outgoing ? undefined : parent.left
-                                anchors.right: messageRow.outgoing ? parent.right : undefined
-                                width: Math.max(messageBubble.width, messageQuote.width)
-                                spacing: 4
-
-                                Ink {
-                                    width: parent.width
-                                    text: messageRow.modelData.sender || ""
-                                    visible: text !== "" && !messageRow.outgoing
-                                    color: win.quiet
-                                    font.pixelSize: Math.max(10, win.textSize - 2)
-                                    elide: Text.ElideRight
-                                }
-
-                                Item {
-                                    id: messageQuote
-                                    objectName: "messageReply"
-                                    visible: quoteText.text !== ""
-                                    width: quoteText.text === "" ? 0
-                                         : Math.min(messageRow.width * 0.86,
-                                                    Math.max(messageBubble.width, quoteSender.implicitWidth + 8,
-                                                             quoteText.implicitWidth + 8))
-                                    implicitHeight: quoteContent.implicitHeight
-
-                                    Rectangle {
-                                        anchors.left: parent.left
-                                        anchors.top: parent.top
-                                        anchors.bottom: parent.bottom
-                                        width: 2
-                                        radius: 1
-                                        color: win.divider
-                                    }
-
-                                    Column {
-                                        id: quoteContent
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.leftMargin: 8
-
-                                        Ink {
-                                            id: quoteSender
-                                            objectName: "messageReplySender"
-                                            width: parent.width
-                                            visible: text !== ""
-                                            text: (messageRow.reply.sender || "").replace(/\s+/g, " ").trim()
-                                            color: win.quiet
-                                            font.pixelSize: Math.max(10, win.textSize - 2)
-                                            font.bold: true
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Ink {
-                                            id: quoteText
-                                            objectName: "messageReplyText"
-                                            width: parent.width
-                                            text: messageRow.reply.text || ""
-                                            color: win.quiet
-                                            font.pixelSize: Math.max(10, win.textSize - 2)
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-                                }
-
-                                Rectangle {
-                                    id: messageBubble
-                                    objectName: "messageBubble"
-                                    width: Math.min(messageRow.width * 0.86,
-                                                    Math.max(messageRow.images.length ? 248 : 54, bubbleText.implicitWidth + 20))
-                                    x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
-                                    implicitHeight: bubbleContent.implicitHeight + 15
-                                    color: messageRow.outgoing ? win.tint : win.raised
-                                    radius: Math.max(8, Math.min(theme.radius, 12))
-
-                                    Column {
-                                        id: bubbleContent
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        anchors.margins: 10
-                                        anchors.topMargin: 7
-                                        spacing: 7
-
-                                        Ink {
-                                            id: bubbleText
-                                            objectName: "messageBodyText"
-                                            width: parent.width
-                                            visible: text !== ""
-                                            textFormat: messageRow.styledBody ? Text.StyledText : Text.PlainText
-                                            text: messageRow.styledBody || messageRow.modelData.text || ""
-                                            wrapMode: Text.Wrap
-                                            linkColor: theme.accent
-                                            onLinkActivated: link => backend.openLink(link)
-                                            HoverHandler {
-                                                cursorShape: bubbleText.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                            }
-                                        }
-
-                                        Repeater {
-                                            model: messageRow.images
-                                            delegate: InlineAttachment {
-                                                id: tileDelegate
-                                                required property string modelData
-                                                attachmentId: modelData
-                                                width: bubbleContent.width
-                                                nearViewport: {
-                                                    if (!messageRow || !messageBody || !messageBubble || !bubbleContent
-                                                         || !tileDelegate || !messageList)
-                                                        return false
-                                                    const top = messageRow.y + messageBody.y + messageBubble.y
-                                                                + bubbleContent.y + tileDelegate.y
-                                                    const start = messageList.contentY - messageList.cacheBuffer
-                                                    const end = messageList.contentY + messageList.height + messageList.cacheBuffer
-                                                    return top + height >= start && top <= end
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Flow {
-                                    objectName: "messageReactions"
-                                    visible: win.showReactions && messageRow.reactions.length > 0
-                                    width: messageRow.width * 0.86
-                                    x: messageRow.outgoing !== win.rightToLeft ? messageBody.width - width : 0
-                                    layoutDirection: messageRow.outgoing ? Qt.RightToLeft : Qt.LeftToRight
-                                    spacing: 4
-                                    Accessible.name: qsTr("Reactions")
-                                    Accessible.role: Accessible.Grouping
-
-                                    Repeater {
-                                        model: win.showReactions ? messageRow.reactions : []
-                                        delegate: Rectangle {
-                                            id: reactionChip
-                                            required property var modelData
-                                            implicitWidth: reactionText.implicitWidth + 12
-                                            implicitHeight: Math.max(19, reactionText.implicitHeight + 4)
-                                            radius: Math.min(theme.radius, 8)
-                                            color: win.raised
-                                            Accessible.name: reactionText.text
-                                            Accessible.role: Accessible.StaticText
-
-                                            Ink {
-                                                id: reactionText
-                                                anchors.centerIn: parent
-                                                font.pixelSize: Math.max(11, win.textSize - 1)
-                                                Accessible.ignored: true
-                                                text: {
-                                                    const reaction = reactionChip.modelData
-                                                    if (reaction.count > 1)
-                                                        return reaction.emoji + " " + reaction.count.toLocaleString(
-                                                            Qt.locale(translator.language), "f", 0)
-                                                    return reaction.emoji
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Ink {
-                                    objectName: "messageTimestamp"
-                                    width: parent.width
-                                    elide: Text.ElideRight
-                                    text: {
-                                        const time = messageRow.modelData.time
-                                        return time && !isNaN(time.getTime())
-                                               ? time.toLocaleTimeString(Qt.locale(translator.language), Locale.ShortFormat)
-                                               : ""
-                                    }
-                                    visible: win.showTimestamps && text !== ""
-                                    color: win.quiet
-                                    font.pixelSize: Math.max(10, win.textSize - 2)
-                                    horizontalAlignment: messageRow.outgoing ? Text.AlignRight : Text.AlignLeft
-                                }
-                            }
-                        }
-
-                        Ink {
-                            visible: messageList.count === 0
-                            anchors.centerIn: parent
-                            width: parent.width - 14
-                            text: backend.loading ? qsTr("Loading messages…") : qsTr("No messages yet")
-                            color: win.quiet
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.Wrap
-                        }
+                    ConversationPane {
+                        visible: win.splitOpen
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: 1
+                        second: true
+                        paneData: win.panes[1] || ({})
                     }
 
                     Rectangle {
@@ -934,7 +1105,7 @@ ApplicationWindow {
 
                         ScrollView {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(41, Math.min(115, composer.contentHeight + 19))
+                            Layout.preferredHeight: Math.max(41, Math.min(win.splitOpen ? 82 : 115, composer.contentHeight + 19))
                             clip: true
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
@@ -956,7 +1127,7 @@ ApplicationWindow {
                                 wrapMode: TextEdit.Wrap
                                 textFormat: TextEdit.PlainText
                                 font.pixelSize: win.textSize
-                                Accessible.name: qsTr("Message")
+                                Accessible.name: win.splitOpen ? qsTr("Message to %1").arg(backend.chatTitle) : qsTr("Message")
                                 color: theme.foreground
                                 selectByMouse: true
                                 background: null
@@ -1149,6 +1320,7 @@ ApplicationWindow {
                     { key: "Enter", label: qsTr("Send a message") },
                     { key: "Shift+Enter", label: qsTr("New line") },
                     { key: "Ctrl+K", label: qsTr("Find a conversation") },
+                    { key: "Ctrl+D", label: qsTr("Split view") },
                     { key: "Ctrl+R", label: qsTr("Toggle reactions") },
                     { key: "Ctrl+Shift+R", label: qsTr("Refresh") },
                     { key: "Ctrl+T", label: qsTr("Toggle timestamps") },

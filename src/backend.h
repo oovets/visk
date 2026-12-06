@@ -20,6 +20,7 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList chats READ chats NOTIFY chatsChanged)
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+    Q_PROPERTY(QVariantList panes READ panes NOTIFY panesChanged)
     Q_PROPERTY(QString chatId READ chatId NOTIFY chatChanged)
     Q_PROPERTY(QString chatTitle READ chatTitle NOTIFY chatChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
@@ -33,20 +34,26 @@ public:
     ~Backend() override;
 
     QVariantList chats() const { return m_chats; }
-    QVariantList messages() const { return m_messages; }
+    QVariantList messages() const;
+    QVariantList panes() const;
+    QStringList paneIds() const { return m_paneOrder; }
     QString chatId() const { return m_chatId; }
-    QString chatTitle() const { return m_chatTitle; }
+    QString chatTitle() const;
     QString error() const;
-    bool loading() const { return m_chatId.isEmpty() ? m_loadingChats : m_loadingHistory; }
+    bool loading() const;
     bool sending() const { return !m_outgoing.isEmpty(); }
     bool configured() const { return !m_server.isEmpty(); }
     bool live() const { return m_live; }
 
     void setWindowActive(bool active);
+    bool hasImageAttachment(const QString &id) const;
     bool fetchImage(const QString &id, std::function<void(QByteArray)> finished);
     QNetworkReply *fetchFullImage(const QString &id, std::function<void(QByteArray)> finished);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
     Q_INVOKABLE void openChat(const QString &id);
+    Q_INVOKABLE bool openSplit(const QString &id);
+    Q_INVOKABLE void closeSplit();
+    Q_INVOKABLE void setConversationsVisible(bool visible);
     Q_INVOKABLE void closeChat();
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool send(const QString &text);
@@ -56,6 +63,7 @@ public:
 signals:
     void chatsChanged();
     void messagesChanged();
+    void panesChanged();
     void chatChanged();
     void errorChanged();
     void loadingChanged();
@@ -78,6 +86,18 @@ private:
         QJsonObject data;
         quint64 activity = 0;
     };
+    struct Pane {
+        QHash<QString, Message> messages;
+        QHash<QString, QJsonObject> replyParents;
+        Tapbacks tapbacks;
+        QString title;
+        QVariantList rendered;
+        quint64 generation = 0;
+        quint64 messageRevision = 0;
+        Error historyError = Error::None;
+        bool loading = false;
+        bool reload = false;
+    };
     struct Outgoing {
         QString chatId;
         QString tempId;
@@ -99,25 +119,29 @@ private:
     void setLive(bool live);
     void loadChats();
     void loadContacts();
-    void loadMessages(bool reportErrors = true);
-    void loadReplyParent(const QString &id);
+    void addPane(const QString &id, qsizetype slot);
+    void activatePane(const QString &id);
+    void loadOpenedMessages(bool reportErrors);
+    void loadMessages(const QString &chatId, bool reportErrors);
+    void loadReplyParent(const QString &chatId, Pane &pane, const QString &id);
     void loadRecentMessages();
     void refreshOpenView();
     void sendNext();
     void confirmOutgoing(const QString &chat, const QJsonObject &message);
     void rebuildChats();
-    void rebuildMessages();
+    void rebuildMessages(const QString &chatId = {});
+    bool renderPane(const QString &chatId, Pane &pane);
     bool receiveRoutedMessage(const QJsonObject &message, quint64 revision, bool mayMarkUnread, bool live = false);
     void receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
                         const QJsonObject &details = {}, bool mayMarkUnread = false);
     bool observeIncoming(const QString &chatId, const QJsonObject &message, bool mayMarkUnread);
-    void clearSelectedUnread();
+    void clearOpenedUnread();
     QString resolveEventChat(const QString &id) const;
     QString chatName(const QJsonObject &chat) const;
     QString handleName(const QJsonObject &handle) const;
     QString contactName(const QString &address) const;
     QString messageText(const QJsonObject &message) const;
-    QVariantMap replyQuote(const QString &id);
+    QVariantMap replyQuote(const QString &chatId, Pane &pane, const QString &id);
 
     void startFeed();
     void handleFeedPacket(const QByteArray &packet);
@@ -135,14 +159,14 @@ private:
     int m_retryDelay = 2000;
     int m_heartbeatTimeout = 50000;
     quint64 m_connection = 0;
-    quint64 m_historyRevision = 0;
+    quint64 m_paneGeneration = 0;
+    quint64 m_renderRevision = 0;
     quint64 m_activity = 0;
     qint64 m_lastRecentSync = 0;
     qint64 m_unreadSince = 0;
     QHash<QString, Chat> m_chatData;
-    QHash<QString, Message> m_messageData;
-    QHash<QString, QJsonObject> m_replyParents;
-    Tapbacks m_tapbacks;
+    QHash<QString, Pane> m_panes;
+    QStringList m_paneOrder;
     QQueue<Outgoing> m_outgoing;
     QList<Outgoing> m_acceptedOutgoing;
     QHash<QString, QString> m_contacts;
@@ -151,17 +175,14 @@ private:
     QSet<QString> m_seenIncoming;
     QQueue<QString> m_seenIncomingOrder;
     QVariantList m_chats;
-    QVariantList m_messages;
     QString m_chatId;
-    QString m_chatTitle;
     Error m_error = Error::None;
     bool m_loadingChats = false;
     bool m_reloadChats = false;
     bool m_loadingContacts = false;
     bool m_contactsLoaded = false;
-    bool m_loadingHistory = false;
     bool m_loadingRecent = false;
-    bool m_reloadHistory = false;
+    bool m_conversationsVisible = true;
     bool m_feedOpened = false;
     bool m_live = false;
 };

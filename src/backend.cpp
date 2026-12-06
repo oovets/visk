@@ -195,6 +195,36 @@ Backend::~Backend() {
         reply->disconnect(this);
 }
 
+QVariantList Backend::messages() const {
+    const auto pane = m_panes.constFind(m_chatId);
+    return pane == m_panes.cend() ? QVariantList{} : pane->rendered;
+}
+
+QVariantList Backend::panes() const {
+    QVariantList result;
+    for (const auto &id : m_paneOrder) {
+        const auto pane = m_panes.constFind(id);
+        result.append(QVariantMap{
+            {"id", id},
+            {"title", pane->title},
+            {"messages", pane->rendered},
+            {"messageRevision", pane->messageRevision},
+            {"loading", pane->loading},
+        });
+    }
+    return result;
+}
+
+QString Backend::chatTitle() const {
+    const auto pane = m_panes.constFind(m_chatId);
+    return pane == m_panes.cend() ? QString{} : pane->title;
+}
+
+bool Backend::loading() const {
+    const auto pane = m_panes.constFind(m_chatId);
+    return pane == m_panes.cend() ? m_loadingChats : pane->loading;
+}
+
 QString Backend::error() const {
     switch (m_error) {
     case Error::InvalidAddress: return tr("Invalid server address.");
@@ -226,13 +256,20 @@ void Backend::setWindowActive(bool active) {
         return;
     if (active) {
         m_recentSync.start();
-        clearSelectedUnread();
+        clearOpenedUnread();
         refreshOpenView();
         if (!m_chatId.isEmpty())
             loadRecentMessages();
     } else {
         m_recentSync.stop();
     }
+}
+
+void Backend::setConversationsVisible(bool visible) {
+    if (m_conversationsVisible == visible)
+        return;
+    m_conversationsVisible = visible;
+    clearOpenedUnread();
 }
 
 bool Backend::openConnection(const QString &url, const QString &password) {
@@ -279,40 +316,70 @@ bool Backend::openConnection(const QString &url, const QString &password) {
 }
 
 void Backend::openChat(const QString &id) {
-    const auto chat = m_chatData.constFind(id);
-    if (chat == m_chatData.cend() || m_chatId == id)
+    if (id.isEmpty() || m_chatId == id || !m_chatData.contains(id))
         return;
-    ++m_historyRevision;
-    m_chatId = id;
-    m_chatTitle = chatName(chat->details);
-    m_messageData.clear();
-    m_replyParents.clear();
-    m_tapbacks.clear();
+    if (m_panes.contains(id)) {
+        activatePane(id);
+    } else {
+        const auto slot = m_paneOrder.indexOf(m_chatId);
+        addPane(id, slot < 0 ? 0 : slot);
+    }
+}
+
+bool Backend::openSplit(const QString &id) {
+    if (m_paneOrder.size() != 1 || id.isEmpty() || m_panes.contains(id) || !m_chatData.contains(id))
+        return false;
+    addPane(id, m_paneOrder.size());
+    return true;
+}
+
+void Backend::addPane(const QString &id, qsizetype slot) {
+    const auto chat = m_chatData.constFind(id);
+    Pane pane;
+    pane.generation = ++m_paneGeneration;
+    pane.messageRevision = ++m_renderRevision;
+    pane.title = chatName(chat->details);
     const auto latestId = chat->latest.value("guid").toString();
     if (!latestId.isEmpty() && !isReaction(chat->latest))
-        m_messageData.insert(latestId, {chat->latest, chat->activity});
-    m_loadingHistory = false;
-    m_reloadHistory = false;
-    setError(m_sendErrors.value(id, Error::None));
-    clearSelectedUnread();
+        pane.messages.insert(latestId, {chat->latest, chat->activity});
+    if (slot < m_paneOrder.size()) {
+        m_panes.remove(m_paneOrder.at(slot));
+        m_paneOrder[slot] = id;
+    } else {
+        m_paneOrder.append(id);
+    }
+    m_panes.insert(id, std::move(pane));
+    activatePane(id);
+    loadMessages(id, true);
+    rebuildMessages(id);
+}
+
+void Backend::activatePane(const QString &id) {
+    m_chatId = id;
+    setError(m_sendErrors.value(id, m_panes.constFind(id)->historyError));
+    clearOpenedUnread();
     emit chatChanged();
-    loadMessages();
-    rebuildMessages();
+    emit messagesChanged();
+    emit loadingChanged();
+}
+
+void Backend::closeSplit() {
+    if (m_paneOrder.size() != 2)
+        return;
+    const auto other = m_paneOrder.at(m_paneOrder.constFirst() == m_chatId ? 1 : 0);
+    m_panes.remove(other);
+    m_paneOrder.removeOne(other);
+    emit panesChanged();
 }
 
 void Backend::closeChat() {
-    ++m_historyRevision;
+    m_panes.clear();
+    m_paneOrder.clear();
     m_chatId.clear();
-    m_chatTitle.clear();
-    m_messageData.clear();
-    m_replyParents.clear();
-    m_tapbacks.clear();
-    m_messages.clear();
-    m_loadingHistory = false;
-    m_reloadHistory = false;
     setError(Error::None);
     emit chatChanged();
     emit messagesChanged();
+    emit panesChanged();
     emit loadingChanged();
 }
 
@@ -322,7 +389,7 @@ void Backend::refresh() {
     setError(Error::None);
     loadChats();
     loadContacts();
-    loadMessages();
+    loadOpenedMessages(true);
     loadRecentMessages();
     if (!live() && !m_feedDeadline.isActive())
         startFeed();
@@ -360,8 +427,7 @@ QNetworkReply *Backend::fetchFullImage(const QString &id, std::function<void(QBy
     return fetchAttachmentImage(id, 0, fullImageDownloadLimit, std::move(finished));
 }
 
-QNetworkReply *Backend::fetchAttachmentImage(const QString &id, int width, qint64 sizeLimit,
-                                           std::function<void(QByteArray)> finished) {
+bool Backend::hasImageAttachment(const QString &id) const {
     const auto belongsToChat = [&](const Message &message) {
         const auto attachments = message.data.value("attachments").toArray();
         return std::any_of(attachments.cbegin(), attachments.cend(), [&](const QJsonValue &value) {
@@ -369,7 +435,14 @@ QNetworkReply *Backend::fetchAttachmentImage(const QString &id, int width, qint6
             return attachment.value("guid").toString() == id && isImageAttachment(attachment);
         });
     };
-    if (!configured() || !std::any_of(m_messageData.cbegin(), m_messageData.cend(), belongsToChat))
+    return std::any_of(m_panes.cbegin(), m_panes.cend(), [&](const Pane &pane) {
+        return std::any_of(pane.messages.cbegin(), pane.messages.cend(), belongsToChat);
+    });
+}
+
+QNetworkReply *Backend::fetchAttachmentImage(const QString &id, int width, qint64 sizeLimit,
+                                           std::function<void(QByteArray)> finished) {
+    if (!configured() || !hasImageAttachment(id))
         return nullptr;
 
     const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
@@ -472,7 +545,7 @@ void Backend::loadChats() {
             // Keep conversations the user is reading or still needs to see, and any
             // activity received while this response was in flight.
             for (auto it = m_chatData.cbegin(); it != m_chatData.cend(); ++it) {
-                if ((it.key() == m_chatId || it->observedOnly || it->activity > revision || m_unreadChats.contains(it.key()))
+                if ((m_panes.contains(it.key()) || it->observedOnly || it->activity > revision || m_unreadChats.contains(it.key()))
                     && !chats.contains(it.key()))
                     chats.insert(it.key(), it.value());
             }
@@ -533,17 +606,26 @@ void Backend::loadContacts() {
     });
 }
 
-void Backend::loadMessages(bool reportErrors) {
-    if (m_chatId.isEmpty())
+void Backend::loadOpenedMessages(bool reportErrors) {
+    const auto ids = m_paneOrder;
+    for (const auto &id : ids) {
+        const auto pane = m_panes.constFind(id);
+        if (pane != m_panes.cend() && (reportErrors || !pane->loading))
+            loadMessages(id, reportErrors);
+    }
+}
+
+void Backend::loadMessages(const QString &chatId, bool reportErrors) {
+    auto pane = m_panes.find(chatId);
+    if (pane == m_panes.end())
         return;
-    if (m_loadingHistory) {
-        m_reloadHistory = true;
+    if (pane->loading) {
+        pane->reload = true;
         return;
     }
-    m_loadingHistory = true;
-    emit loadingChanged();
+    pane->loading = true;
 
-    const QString chatPath = "/api/v1/chat/" + QString::fromLatin1(QUrl::toPercentEncoding(m_chatId));
+    const QString chatPath = "/api/v1/chat/" + QString::fromLatin1(QUrl::toPercentEncoding(chatId));
     QUrl url = endpoint(chatPath + "/message");
     QUrlQuery query(url);
     query.addQueryItem("limit", QString::number(messageLimit));
@@ -553,64 +635,79 @@ void Backend::loadMessages(bool reportErrors) {
     url.setQuery(query);
 
     request(url, "GET", {}, {}, requestTimeout,
-            [this, selection = m_historyRevision, revision = m_activity, reportErrors](QNetworkReply *reply) {
-        if (selection != m_historyRevision)
+            [this, chatId, generation = pane->generation, revision = m_activity, reportErrors](QNetworkReply *reply) {
+        auto pane = m_panes.find(chatId);
+        if (pane == m_panes.end() || pane->generation != generation)
             return;
-        m_loadingHistory = false;
-        emit loadingChanged();
+        pane->loading = false;
+        const auto reload = std::exchange(pane->reload, false);
 
         const auto root = QJsonDocument::fromJson(reply->readAll()).object();
         const auto results = arrayResult(root, "messages");
         if (!succeeded(reply) || !results.isArray() || appError(root)) {
-            if (reportErrors)
-                setError(rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages);
-            rebuildMessages();
+            if (reportErrors) {
+                const auto failure = rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages;
+                pane->historyError = failure;
+                if (chatId == m_chatId)
+                    setError(failure);
+            }
+            rebuildMessages(chatId);
         } else {
             QJsonObject latest;
-            bool unreadChanged = false;
+            QList<QPair<QJsonObject, bool>> observed;
             const auto rows = results.toArray();
             // BlueBubbles returns a newest-first page. Fold tapbacks oldest
             // first even when their timestamp and row ID are unavailable.
             for (auto i = rows.size(); i > 0; --i) {
                 const auto message = rows.at(i - 1).toObject();
                 if (isReaction(message))
-                    m_tapbacks.apply(message, revision);
+                    pane->tapbacks.apply(message, revision);
             }
             for (const auto &value : rows) {
                 auto message = value.toObject();
                 const auto id = message.value("guid").toString();
                 if (id.isEmpty() || isReaction(message))
                     continue;
-                const auto existing = m_messageData.constFind(id);
-                if (existing == m_messageData.cend())
-                    confirmOutgoing(m_chatId, message);
-                unreadChanged |= observeIncoming(m_chatId, message,
-                    existing == m_messageData.cend() && createdAt(message) > m_unreadSince);
+                const auto existing = pane->messages.constFind(id);
+                const bool newMessage = existing == pane->messages.cend();
+                if (newMessage)
+                    confirmOutgoing(chatId, message);
+                observed.append({message, newMessage && createdAt(message) > m_unreadSince});
                 quint64 activity = 0;
-                if (existing != m_messageData.cend() && existing->activity > revision) {
+                if (!newMessage && existing->activity > revision) {
                     applyFields(message, existing->data);
                     activity = existing->activity;
                 }
-                m_messageData[id] = {message, activity};
+                pane->messages[id] = {message, activity};
                 if (latest.isEmpty() || createdAt(message) > createdAt(latest))
                     latest = message;
             }
-            if (m_error == Error::Messages)
+            pane->historyError = Error::None;
+            if (chatId == m_chatId && m_error == Error::Messages)
                 setError(Error::None);
-            rebuildMessages();
+            bool unreadChanged = false;
+            for (const auto &[message, mayMarkUnread] : observed)
+                unreadChanged |= observeIncoming(chatId, message, mayMarkUnread);
+            rebuildMessages(chatId);
             if (!latest.isEmpty())
-                receiveMessage(latest, m_chatId, revision);
+                receiveMessage(latest, chatId, revision);
             if (unreadChanged)
                 rebuildChats();
         }
-        if (std::exchange(m_reloadHistory, false))
-            loadMessages();
+        if (chatId == m_chatId)
+            emit loadingChanged();
+        emit panesChanged();
+        if (reload)
+            loadMessages(chatId, true);
     });
+    if (chatId == m_chatId)
+        emit loadingChanged();
+    emit panesChanged();
 }
 
-void Backend::loadReplyParent(const QString &id) {
+void Backend::loadReplyParent(const QString &chatId, Pane &pane, const QString &id) {
     // An empty entry records an attempted lookup for this open conversation.
-    m_replyParents.insert(id, {});
+    pane.replyParents.insert(id, {});
     const auto encodedId = QString::fromLatin1(QUrl::toPercentEncoding(id));
     auto url = endpoint("/api/v1/message/" + encodedId);
     QUrlQuery query(url);
@@ -618,9 +715,12 @@ void Backend::loadReplyParent(const QString &id) {
     url.setQuery(query);
 
     request(url, "GET", {}, {}, requestTimeout,
-            [this, id, selection = m_historyRevision](QNetworkReply *reply) {
-        const auto cached = m_replyParents.constFind(id);
-        if (selection != m_historyRevision || cached == m_replyParents.cend() || !cached->isEmpty()
+            [this, id, chatId, generation = pane.generation](QNetworkReply *reply) {
+        auto pane = m_panes.find(chatId);
+        if (pane == m_panes.end() || pane->generation != generation)
+            return;
+        const auto cached = pane->replyParents.constFind(id);
+        if (cached == pane->replyParents.cend() || !cached->isEmpty()
             || !succeeded(reply) || reply->bytesAvailable() > replyParentLimit)
             return;
 
@@ -630,25 +730,25 @@ void Backend::loadReplyParent(const QString &id) {
             return;
 
         const auto chats = original.value("chats").toArray();
-        const auto belongsToChat = [this](const QJsonValue &chat) {
-            return resolveEventChat(chat.toObject().value("guid").toString()) == m_chatId;
+        const auto belongsToChat = [this, &chatId](const QJsonValue &chat) {
+            return resolveEventChat(chat.toObject().value("guid").toString()) == chatId;
         };
-        if (resolveEventChat(original.value("chatGuid").toString()) != m_chatId
+        if (resolveEventChat(original.value("chatGuid").toString()) != chatId
             && !std::any_of(chats.cbegin(), chats.cend(), belongsToChat))
             return;
 
-        m_replyParents.insert(id, original);
-        rebuildMessages();
+        pane->replyParents.insert(id, original);
+        rebuildMessages(chatId);
     }, replyParentLimit);
 }
 
 void Backend::refreshOpenView() {
     if (m_chatId.isEmpty()) {
         loadRecentMessages();
-    } else if (!m_loadingHistory) {
-        // As in imessage-tui, keep the visible transcript current even if
+    } else {
+        // As in imessage-tui, keep the visible transcripts current even if
         // the realtime feed never delivered a particular message.
-        loadMessages(false);
+        loadOpenedMessages(false);
     }
 }
 
@@ -736,8 +836,7 @@ void Backend::sendNext() {
             m_acceptedOutgoing.append(sent);
             while (m_acceptedOutgoing.size() > messageLimit)
                 m_acceptedOutgoing.removeFirst();
-            if (m_chatId == sent.chatId)
-                loadMessages(false);
+            loadMessages(sent.chatId, false);
             loadRecentMessages();
         } else if (!ok && !(sent.confirmed && !httpStatus(reply))) {
             const auto failure = rejected(reply) || status == 401 || status == 403 ? Error::Password : Error::Send;
@@ -877,13 +976,13 @@ QString Backend::messageText(const QJsonObject &message) const {
     return {};
 }
 
-QVariantMap Backend::replyQuote(const QString &id) {
-    if (const auto original = m_messageData.constFind(id); original != m_messageData.cend())
-        m_replyParents.insert(id, original->data);
-    else if (!m_loadingHistory && !m_replyParents.contains(id))
-        loadReplyParent(id);
+QVariantMap Backend::replyQuote(const QString &chatId, Pane &pane, const QString &id) {
+    if (const auto original = pane.messages.constFind(id); original != pane.messages.cend())
+        pane.replyParents.insert(id, original->data);
+    else if (!pane.loading && !pane.replyParents.contains(id))
+        loadReplyParent(chatId, pane, id);
 
-    const auto original = m_replyParents.value(id);
+    const auto original = pane.replyParents.value(id);
     const auto text = messageText(original).simplified();
     if (text.isEmpty())
         return {{"text", tr("Original message unavailable")}, {"sender", QString{}}};
@@ -910,7 +1009,7 @@ void Backend::rebuildChats() {
         const auto entry = m_chatData.value(id);
         const bool unread = m_unreadChats.contains(id);
         if (!unread && otherSlots == 0) {
-            if (entry.observedOnly && id != m_chatId)
+            if (entry.observedOnly && !m_panes.contains(id))
                 m_chatData.remove(id);
             continue;
         }
@@ -929,25 +1028,47 @@ void Backend::rebuildChats() {
         m_chats = std::move(chats);
         emit chatsChanged();
     }
-    if (!m_chatId.isEmpty()) {
-        const QString title = chatName(m_chatData.value(m_chatId).details);
-        if (title != m_chatTitle) {
-            m_chatTitle = title;
-            emit chatChanged();
-        }
+    bool titleChanged = false;
+    bool activeTitleChanged = false;
+    for (auto pane = m_panes.begin(); pane != m_panes.end(); ++pane) {
+        const QString title = chatName(m_chatData.value(pane.key()).details);
+        if (title == pane->title)
+            continue;
+        pane->title = title;
+        titleChanged = true;
+        activeTitleChanged |= pane.key() == m_chatId;
     }
+    if (activeTitleChanged)
+        emit chatChanged();
+    if (titleChanged)
+        emit panesChanged();
 }
 
-void Backend::rebuildMessages() {
-    QList<QString> keys = m_messageData.keys();
-    std::sort(keys.begin(), keys.end(), [this](const QString &a, const QString &b) {
-        const auto first = createdAt(m_messageData.value(a).data);
-        const auto second = createdAt(m_messageData.value(b).data);
+void Backend::rebuildMessages(const QString &chatId) {
+    bool changed = false;
+    bool activeChanged = false;
+    for (auto pane = m_panes.begin(); pane != m_panes.end(); ++pane) {
+        if ((!chatId.isEmpty() && pane.key() != chatId) || !renderPane(pane.key(), *pane))
+            continue;
+        changed = true;
+        activeChanged |= pane.key() == m_chatId;
+    }
+    if (activeChanged)
+        emit messagesChanged();
+    if (changed)
+        emit panesChanged();
+}
+
+bool Backend::renderPane(const QString &chatId, Pane &pane) {
+    QList<QString> keys = pane.messages.keys();
+    std::sort(keys.begin(), keys.end(), [&pane](const QString &a, const QString &b) {
+        const auto first = createdAt(pane.messages.value(a).data);
+        const auto second = createdAt(pane.messages.value(b).data);
         return first != second ? first < second : a < b;
     });
     const auto discardCount = std::max<qsizetype>(0, keys.size() - messageLimit);
 
-    const bool group = isGroupChat(m_chatData.value(m_chatId).details);
+    const bool group = isGroupChat(m_chatData.value(chatId).details);
     QVariantList messages;
     QSet<QString> replyTargets;
     const auto appendMessage = [&](const QJsonObject &message) {
@@ -966,7 +1087,7 @@ void Backend::rebuildMessages() {
         QVariantMap quote;
         if (!target.isEmpty() && target != id && validResourceId(target)) {
             replyTargets.insert(target);
-            quote = replyQuote(target);
+            quote = replyQuote(chatId, pane, target);
         }
         const bool mine = message.value("isFromMe").toBool();
         const auto date = createdAt(message);
@@ -975,7 +1096,7 @@ void Backend::rebuildMessages() {
             {"text", text},
             {"styledText", MessageLinks::styledText(text)},
             {"images", images},
-            {"reactions", m_tapbacks.forMessage(id)},
+            {"reactions", pane.tapbacks.forMessage(id)},
             {"reply", quote},
             {"sender", group && !mine ? handleName(message.value("handle").toObject()) : QString()},
             {"mine", mine},
@@ -984,14 +1105,14 @@ void Backend::rebuildMessages() {
     };
     // Capture quoted originals before trimming the transcript to its recent rows.
     for (auto i = discardCount; i < keys.size(); ++i)
-        appendMessage(m_messageData.value(keys.at(i)).data);
+        appendMessage(pane.messages.value(keys.at(i)).data);
     for (qsizetype i = 0; i < discardCount; ++i)
-        m_messageData.remove(keys.at(i));
-    m_replyParents.removeIf([&](QHash<QString, QJsonObject>::const_iterator entry) {
+        pane.messages.remove(keys.at(i));
+    pane.replyParents.removeIf([&](QHash<QString, QJsonObject>::const_iterator entry) {
         return !replyTargets.contains(entry.key());
     });
     const auto appendLocalEcho = [&](const Outgoing &message) {
-        if (message.chatId == m_chatId && !message.confirmed)
+        if (message.chatId == chatId && !message.confirmed)
             appendMessage({{"guid", message.tempId}, {"text", message.text},
                            {"isFromMe", true}, {"dateCreated", message.createdAt}});
     };
@@ -999,10 +1120,11 @@ void Backend::rebuildMessages() {
         appendLocalEcho(message);
     for (const auto &message : m_outgoing)
         appendLocalEcho(message);
-    if (m_messages != messages) {
-        m_messages = std::move(messages);
-        emit messagesChanged();
-    }
+    if (pane.rendered == messages)
+        return false;
+    pane.rendered = std::move(messages);
+    pane.messageRevision = ++m_renderRevision;
+    return true;
 }
 
 QString Backend::resolveEventChat(const QString &id) const {
@@ -1032,8 +1154,8 @@ bool Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision,
         if (!id.isEmpty() && !delivered.contains(id)) {
             delivered.insert(id);
             if (tapback) {
-                if (id == m_chatId)
-                    tapbacksChanged |= m_tapbacks.apply(message, live ? ++m_activity : revision, live);
+                if (auto pane = m_panes.find(id); pane != m_panes.end())
+                    tapbacksChanged |= pane->tapbacks.apply(message, live ? ++m_activity : revision, live);
             } else {
                 receiveMessage(message, id, revision, details, mayMarkUnread);
             }
@@ -1049,8 +1171,9 @@ void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, 
         return;
 
     const auto existing = m_chatData.constFind(chatId);
+    const auto opened = m_panes.constFind(chatId);
     const bool known = (existing != m_chatData.cend() && existing->latest.value("guid").toString() == id)
-        || (chatId == m_chatId && m_messageData.contains(id));
+        || (opened != m_panes.cend() && opened->messages.contains(id));
     if (!known)
         confirmOutgoing(chatId, message);
     const bool unreadChanged = observeIncoming(chatId, message, mayMarkUnread && !known);
@@ -1059,14 +1182,14 @@ void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, 
     auto fields = message;
     fields.remove("chats");
     fields.remove("chatGuid");
-    if (chatId == m_chatId) {
-        auto &stored = m_messageData[id];
+    if (auto pane = m_panes.find(chatId); pane != m_panes.end()) {
+        auto &stored = pane->messages[id];
         if (stored.activity <= revision) {
             auto merged = stored.data;
             applyFields(merged, fields);
             if (merged != stored.data) {
                 stored = {merged, ++m_activity};
-                rebuildMessages();
+                rebuildMessages(chatId);
             }
         }
     }
@@ -1112,7 +1235,7 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
     if (m_seenIncomingOrder.size() > seenIncomingLimit)
         m_seenIncoming.remove(m_seenIncomingOrder.dequeue());
 
-    if (!mayMarkUnread || (chatId == m_chatId && m_recentSync.isActive()))
+    if (!mayMarkUnread || (m_conversationsVisible && m_recentSync.isActive() && m_panes.contains(chatId)))
         return false;
 
     const auto body = messageText(message).simplified();
@@ -1130,10 +1253,14 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
     return unreadChanged;
 }
 
-void Backend::clearSelectedUnread() {
-    if (!m_recentSync.isActive() || !m_unreadChats.remove(m_chatId))
+void Backend::clearOpenedUnread() {
+    if (!m_conversationsVisible || !m_recentSync.isActive())
         return;
-    rebuildChats();
+    bool changed = false;
+    for (const auto &id : m_paneOrder)
+        changed |= m_unreadChats.remove(id);
+    if (changed)
+        rebuildChats();
 }
 
 void Backend::startFeed() {
@@ -1179,8 +1306,7 @@ void Backend::handleFeedPacket(const QByteArray &packet) {
         // REST fills the gap from before the event connection was opened.
         if (m_chatData.isEmpty() && !m_loadingChats)
             loadChats();
-        if (!m_loadingHistory)
-            loadMessages(false);
+        loadOpenedMessages(false);
         loadRecentMessages();
     } else if (live() && packet.startsWith("42")) {
         const auto event = QJsonDocument::fromJson(packet.mid(2)).array();
