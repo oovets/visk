@@ -1639,11 +1639,25 @@ void Backend::rebuildChats() {
         if (!unread)
             --otherSlots;
         const QString service = id.section(';', 0, 0);
+        const QString preview = isReaction(entry.latest) ? QString{} : messageText(entry.latest);
+        const bool mine = entry.latest.value("isFromMe").toBool();
+        const auto date = createdAt(entry.latest);
+        const bool group = isGroupChat(entry.details);
+        // Who wrote the preview, so a group's last line reads "Nora: …".
+        const QString sender = preview.isEmpty() ? QString()
+            : mine ? tr("You")
+            : group ? handleName(entry.latest.value("handle").toObject()).simplified().section(' ', 0, 0)
+            : QString();
         chats.append(QVariantMap{
             {"id", id},
             {"title", chatName(entry)},
-            {"preview", isReaction(entry.latest) ? QString{} : messageText(entry.latest)},
+            {"preview", preview},
+            {"sender", sender},
             {"service", service == "SMS" || service == "RCS" ? service : QString()},
+            {"network", isTelegram(id) ? QStringLiteral("telegram") : QStringLiteral("imessage")},
+            {"group", group},
+            {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
+            {"awaitingReply", !mine && preview.trimmed().endsWith('?')},
             {"unread", unread},
         });
     }
@@ -1773,6 +1787,19 @@ bool Backend::renderPane(const QString &chatId, Pane &pane) {
         appendLocalEcho(message);
     for (const auto &message : m_outgoing)
         appendLocalEcho(message);
+    // Only the latest message you sent says when it was read, as in Messages.
+    for (auto i = messages.size() - 1; i >= 0; --i) {
+        auto row = messages.at(i).toMap();
+        if (!row.value("mine").toBool())
+            continue;
+        const auto stored = pane.messages.constFind(row.value("id").toString());
+        const auto read = stored == pane.messages.cend() ? 0 : stored->data.value("dateRead").toInteger();
+        if (read > 0) {
+            row.insert("readAt", QDateTime::fromMSecsSinceEpoch(read));
+            messages[i] = row;
+        }
+        break;
+    }
     if (pane.rendered == messages)
         return false;
     pane.rendered = std::move(messages);
@@ -1917,6 +1944,57 @@ bool Backend::observeIncoming(const QString &chatId, const QJsonObject &message,
         sender = chat == m_chatData.cend() ? chatId.section(';', 2) : chatName(*chat);
     emit incomingNotification(chatId, sender.simplified(), body);
     return unreadChanged;
+}
+
+void Backend::markAllRead() {
+    if (m_unreadChats.isEmpty())
+        return;
+    for (const auto &id : std::as_const(m_unreadChats))
+        markTelegramRead(id);
+    m_unreadChats.clear();
+    rebuildChats();
+}
+
+QVariantList Backend::searchMessages(const QString &term, int limit) const {
+    const QString needle = term.simplified();
+    if (needle.size() < 2 || limit <= 0)
+        return {};
+    struct Hit {
+        QString chatId;
+        QJsonObject message;
+    };
+    QList<Hit> hits;
+    QSet<QString> seen;
+    const auto consider = [&](const QString &chatId, const QJsonObject &message) {
+        const auto id = message.value("guid").toString();
+        if (isReaction(message) || (!id.isEmpty() && seen.contains(id))
+            || !messageText(message).contains(needle, Qt::CaseInsensitive))
+            return;
+        seen.insert(id);
+        hits.append({chatId, message});
+    };
+    for (auto pane = m_panes.cbegin(); pane != m_panes.cend(); ++pane)
+        for (const auto &message : pane->messages)
+            consider(pane.key(), message.data);
+    for (auto chat = m_chatData.cbegin(); chat != m_chatData.cend(); ++chat)
+        consider(chat.key(), chat->latest);
+    std::sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) {
+        return createdAt(a.message) > createdAt(b.message);
+    });
+    QVariantList result;
+    for (const auto &hit : std::as_const(hits)) {
+        if (result.size() >= limit)
+            break;
+        const auto chat = m_chatData.constFind(hit.chatId);
+        const auto date = createdAt(hit.message);
+        result.append(QVariantMap{
+            {"chatId", hit.chatId},
+            {"title", chat == m_chatData.cend() ? hit.chatId : chatName(*chat)},
+            {"text", messageText(hit.message).simplified()},
+            {"time", date > 0 ? QDateTime::fromMSecsSinceEpoch(date) : QDateTime()},
+        });
+    }
+    return result;
 }
 
 void Backend::clearOpenedUnread() {

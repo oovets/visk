@@ -80,6 +80,9 @@ public:
     Q_INVOKABLE bool send(const QString &text, const QString &replyTo = {});
     Q_INVOKABLE bool openLink(const QString &url) const;
     Q_INVOKABLE void retranslate();
+    Q_INVOKABLE void markAllRead();
+    // Messages Visk holds (open chats and each chat's latest) that contain term, newest first.
+    Q_INVOKABLE QVariantList searchMessages(const QString &term, int limit = 12) const;
 
 signals:
     void chatsChanged();

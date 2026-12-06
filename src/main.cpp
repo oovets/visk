@@ -21,6 +21,7 @@
 #include "composeredits.h"
 #include "connectionsettings.h"
 #include "desktopcontrols.h"
+#include "smarttext.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -119,6 +120,8 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("attachmentMedia", &attachmentMedia);
     engine.rootContext()->setContextProperty("composerEdits", &composerEdits);
     engine.rootContext()->setContextProperty("connection", &connection);
+    SmartText smartText;
+    engine.rootContext()->setContextProperty("smartText", &smartText);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
