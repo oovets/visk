@@ -131,9 +131,14 @@ int main(int argc, char *argv[]) {
         layer->setExclusiveZone(0);
         layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
     } else if (QGuiApplication::platformName() == "xcb") {
-        const QRect area = window->screen()->availableGeometry();
+        const auto placeInCorner = [window] {
+            const QRect area = window->screen()->availableGeometry();
+            window->setPosition(area.right() - window->width() - 15, area.bottom() - window->height() - 15);
+        };
         window->setFlag(Qt::WindowStaysOnTopHint);
-        window->setPosition(area.right() - window->width() - 15, area.bottom() - window->height() - 15);
+        QObject::connect(window, &QWindow::widthChanged, window, placeInCorner);
+        QObject::connect(window, &QWindow::heightChanged, window, placeInCorner);
+        placeInCorner();
     }
 
     if (shot.isEmpty()) {

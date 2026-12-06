@@ -1290,6 +1290,22 @@ private slots:
         auto *list = item(window->contentItem(), "chatList");
         QTRY_VERIFY(list && list->isVisible());
         QTRY_VERIFY(list->property("currentItem").value<QQuickItem *>());
+        const auto initialSize = window->size();
+        const QSize resizeStep(36, 48);
+        const auto selectedChat = list->property("currentIndex").toInt();
+        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QTRY_COMPARE(window->size(), initialSize + resizeStep);
+        QCOMPARE(list->property("currentIndex").toInt(), selectedChat);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTRY_COMPARE(window->size(), initialSize);
+        QCOMPARE(list->property("currentIndex").toInt(), selectedChat);
+        QVERIFY(search->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_VERIFY(list->property("currentIndex").toInt() != selectedChat);
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), selectedChat);
+        QCOMPARE(window->size(), initialSize);
+
         auto *row = list->property("currentItem").value<QQuickItem *>();
         QTRY_VERIFY(row->isVisible() && row->width() > 0 && row->height() > 0);
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
@@ -1297,6 +1313,18 @@ private slots:
         QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));
         auto *composer = item(window->contentItem(), "composer");
         QVERIFY(composer && composer->isVisible());
+        QTRY_VERIFY(composer->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QTRY_COMPARE(window->size(), initialSize + resizeStep);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTRY_COMPARE(window->size(), initialSize);
+        const auto minimumSize = window->minimumSize();
+        window->resize(minimumSize + QSize(4, 4));
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QTRY_COMPARE(window->size(), minimumSize);
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(window->size(), minimumSize);
+        window->resize(initialSize);
         QTRY_VERIFY(composer->hasActiveFocus());
         QCOMPARE(frameColor("composerBackground"), neutralFrame);
         QVERIFY(composer->property("cursorVisible").toBool());
@@ -1424,6 +1452,11 @@ private slots:
         server.deferSend = true;
         for (const char key : QByteArray("Test"))
             QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(composer->property("cursorPosition").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(composer->property("cursorPosition").toInt(), 4);
+        QCOMPARE(window->size(), initialSize);
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(composer->property("text").toString(), QString());
         QTRY_COMPARE(server.sends, 1);

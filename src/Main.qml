@@ -52,6 +52,13 @@ ApplicationWindow {
                        base.b * (1 - opacity) + color.b * opacity, 1)
     }
 
+    function resizeWindow(step) {
+        const maxWidth = Math.max(win.minimumWidth, win.screen.width - 32)
+        const maxHeight = Math.max(win.minimumHeight, win.screen.height - 32)
+        win.width = Math.min(maxWidth, Math.max(win.minimumWidth, win.width + 36 * step))
+        win.height = Math.min(maxHeight, Math.max(win.minimumHeight, win.height + 48 * step))
+    }
+
     function focusPage() {
         if (!win.visible || win.popupOpen)
             return
@@ -278,6 +285,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.hide() }
     Shortcut { sequence: "Ctrl+T"; enabled: !win.popupOpen; onActivated: win.showTimestamps = !win.showTimestamps }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.popupOpen; onActivated: win.showReactions = !win.showReactions }
+    Shortcut { sequence: "Ctrl+Up"; enabled: !win.popupOpen; onActivated: win.resizeWindow(1) }
+    Shortcut { sequence: "Ctrl+Down"; enabled: !win.popupOpen; onActivated: win.resizeWindow(-1) }
     Shortcut {
         sequence: "Ctrl+D"
         enabled: !win.popupOpen && (win.inChat || win.choosingSplit)
@@ -1350,6 +1359,7 @@ ApplicationWindow {
                     { key: "Shift+Enter", label: qsTr("New line") },
                     { key: "Ctrl+K", label: qsTr("Find a conversation") },
                     { key: "F2", label: qsTr("Edit contact alias") },
+                    { key: "Ctrl+↑ / ↓", label: qsTr("Resize window") },
                     { key: "Ctrl+D", label: qsTr("Split view") },
                     { key: "Ctrl+R", label: qsTr("Toggle reactions") },
                     { key: "Ctrl+Shift+R", label: qsTr("Refresh") },

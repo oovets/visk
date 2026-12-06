@@ -78,6 +78,7 @@ o.bind("SUPER + SHIFT + V", "Show or hide Visk", "visk --toggle")
 | Shift+Enter | Insert a line break |
 | Ctrl+K | Find a conversation |
 | F2 | Edit the current contact's alias |
+| Ctrl+↑ / Ctrl+↓ | Grow or shrink the window |
 | Ctrl+D | Open or close the split view |
 | Ctrl+R | Show or hide message reactions |
 | Ctrl+Shift+R | Reload the current view |
