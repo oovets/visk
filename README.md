@@ -26,8 +26,8 @@ If the credentials are available only in your terminal, run
 ## Build and install
 
 On Arch Linux, the dependencies are `base-devel`, `cmake`, `qt6-base`,
-`qt6-declarative`, `qt6-wayland`, `qt6-svg`, `layer-shell-qt`, `libyaml`
-and `libsecret`.
+`qt6-declarative`, `qt6-wayland`, `qt6-svg`, `layer-shell-qt`, `libyaml`,
+`libsecret` and `libsoup3`.
 
 ```sh
 bin/test

@@ -17,8 +17,11 @@ namespace {
 constexpr int requestTimeout = 15000;
 constexpr int messageLimit = 64;
 constexpr int chatLimit = 50;
+constexpr int initialRetryDelay = 2000;
+constexpr int recentSyncInterval = 10000;
+constexpr qint64 recentSyncOverlap = 60000;
+constexpr qint64 initialRecentWindow = 24 * 60 * 60 * 1000;
 constexpr qint64 responseLimit = 16 * 1024 * 1024;
-constexpr char packetSeparator = '\x1e';
 
 int httpStatus(const QNetworkReply *reply) {
     return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -66,14 +69,41 @@ bool isReaction(const QJsonObject &message) {
     return !message.value("associatedMessageGuid").toString().isEmpty();
 }
 
+bool isConcreteService(QStringView service) {
+    return service == u"iMessage" || service == u"SMS" || service == u"RCS";
+}
+
+bool chatAliases(QStringView first, QStringView second) {
+    const auto firstSeparator = first.indexOf(u';');
+    const auto secondSeparator = second.indexOf(u';');
+    if (firstSeparator < 0 || secondSeparator < 0 || first.sliced(firstSeparator) != second.sliced(secondSeparator))
+        return false;
+    const auto firstService = first.first(firstSeparator);
+    const auto secondService = second.first(secondSeparator);
+    return (firstService == u"any" && isConcreteService(secondService))
+        || (secondService == u"any" && isConcreteService(firstService));
+}
+
 } // namespace
 
 Backend::Backend(QObject *parent) : QObject(parent) {
     m_retry.setSingleShot(true);
     connect(&m_retry, &QTimer::timeout, this, &Backend::startFeed);
+    m_feedDeadline.setSingleShot(true);
+    connect(&m_feedDeadline, &QTimer::timeout, this, &Backend::retryFeed);
+    connect(&m_socket, &WebSocketTransport::packetReceived, this, &Backend::handleFeedPacket);
+    connect(&m_socket, &WebSocketTransport::disconnected, this, [this](bool rejected) {
+        if (rejected)
+            stopFeed();
+        else
+            retryFeed();
+    });
+    m_recentSync.setInterval(recentSyncInterval);
+    connect(&m_recentSync, &QTimer::timeout, this, &Backend::refreshOpenView);
 }
 
 Backend::~Backend() {
+    m_socket.close();
     for (auto *reply : m_requests)
         reply->disconnect(this);
 }
@@ -104,6 +134,17 @@ void Backend::setLive(bool live) {
     emit liveChanged();
 }
 
+void Backend::setWindowActive(bool active) {
+    if (active == m_recentSync.isActive())
+        return;
+    if (active) {
+        m_recentSync.start();
+        refreshOpenView();
+    } else {
+        m_recentSync.stop();
+    }
+}
+
 bool Backend::openConnection(const QString &url, const QString &password) {
     const QUrl server(url.trimmed(), QUrl::StrictMode);
     if (!server.isValid() || server.host().isEmpty()
@@ -128,8 +169,10 @@ bool Backend::openConnection(const QString &url, const QString &password) {
     m_sendErrors.clear();
     m_loadingChats = false;
     m_reloadChats = false;
+    m_loadingRecent = false;
+    m_lastRecentSync = 0;
     m_contactsRequested = false;
-    m_retryDelay = 1000;
+    m_retryDelay = initialRetryDelay;
     if (std::exchange(m_sending, false)) {
         emit sendingChanged();
         emit sendFinished(false);
@@ -142,18 +185,21 @@ bool Backend::openConnection(const QString &url, const QString &password) {
 }
 
 void Backend::openChat(const QString &id) {
-    if (!m_chatData.contains(id) || m_chatId == id)
+    const auto chat = m_chatData.constFind(id);
+    if (chat == m_chatData.cend() || m_chatId == id)
         return;
     ++m_historyRevision;
     m_chatId = id;
-    m_chatTitle = chatName(m_chatData.value(id).details);
+    m_chatTitle = chatName(chat->details);
     m_messageData.clear();
-    m_messages.clear();
+    const auto latestId = chat->latest.value("guid").toString();
+    if (!latestId.isEmpty() && !isReaction(chat->latest))
+        m_messageData.insert(latestId, {chat->latest, chat->activity});
     m_loadingHistory = false;
     m_reloadHistory = false;
     setError(m_sendErrors.value(id, Error::None));
     emit chatChanged();
-    emit messagesChanged();
+    rebuildMessages();
     loadMessages();
 }
 
@@ -175,11 +221,10 @@ void Backend::refresh() {
     if (!configured())
         return;
     setError(Error::None);
-    if (m_chatId.isEmpty())
-        loadChats();
-    else
-        loadMessages();
-    if (!live() && !m_chatId.isEmpty() && !m_feedRead)
+    loadChats();
+    loadMessages();
+    loadRecentMessages();
+    if (!live() && !m_feedDeadline.isActive())
         startFeed();
 }
 
@@ -278,7 +323,7 @@ void Backend::loadChats() {
             }
             // Keep a selected conversation and activity received while the response was in flight.
             for (auto it = m_chatData.cbegin(); it != m_chatData.cend(); ++it) {
-                if ((it.key() == m_chatId || it->activity > revision) && !chats.contains(it.key()))
+                if ((it.key() == m_chatId || it->observedOnly || it->activity > revision) && !chats.contains(it.key()))
                     chats.insert(it.key(), it.value());
             }
             m_chatData = std::move(chats);
@@ -288,10 +333,12 @@ void Backend::loadChats() {
             rebuildMessages();
             if (!std::exchange(m_contactsRequested, true))
                 loadContacts();
+            if (m_recentSync.isActive() && m_lastRecentSync == 0)
+                loadRecentMessages();
         }
         if (denied)
             stopFeed();
-        else if (!m_feedRead && !m_retry.isActive())
+        else if (!m_feedDeadline.isActive() && !m_retry.isActive())
             startFeed();
         if (std::exchange(m_reloadChats, false))
             loadChats();
@@ -323,7 +370,7 @@ void Backend::loadContacts() {
     });
 }
 
-void Backend::loadMessages() {
+void Backend::loadMessages(bool reportErrors) {
     if (m_chatId.isEmpty())
         return;
     if (m_loadingHistory) {
@@ -338,10 +385,12 @@ void Backend::loadMessages() {
     QUrlQuery query(url);
     query.addQueryItem("limit", QString::number(messageLimit));
     query.addQueryItem("with", "attachments");
+    query.addQueryItem("withAttachments", "true");
+    query.addQueryItem("includeAttachments", "true");
     url.setQuery(query);
 
     request(url, "GET", {}, {}, requestTimeout,
-            [this, selection = m_historyRevision, revision = m_activity](QNetworkReply *reply) {
+            [this, selection = m_historyRevision, revision = m_activity, reportErrors](QNetworkReply *reply) {
         if (selection != m_historyRevision)
             return;
         m_loadingHistory = false;
@@ -350,8 +399,10 @@ void Backend::loadMessages() {
         const auto root = QJsonDocument::fromJson(reply->readAll()).object();
         const auto results = arrayResult(root, "messages");
         if (!succeeded(reply) || !results.isArray() || appError(root)) {
-            setError(rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages);
+            if (reportErrors)
+                setError(rejected(reply) || root.value("status") == 401 ? Error::Password : Error::Messages);
         } else {
+            QJsonObject latest;
             for (const auto &value : results.toArray()) {
                 auto message = value.toObject();
                 const auto id = message.value("guid").toString();
@@ -364,13 +415,57 @@ void Backend::loadMessages() {
                     activity = existing->activity;
                 }
                 m_messageData[id] = {message, activity};
+                if (latest.isEmpty() || createdAt(message) > createdAt(latest))
+                    latest = message;
             }
             if (m_error == Error::Messages)
                 setError(Error::None);
             rebuildMessages();
+            if (!latest.isEmpty())
+                receiveMessage(latest, m_chatId, revision);
         }
         if (std::exchange(m_reloadHistory, false))
             loadMessages();
+    });
+}
+
+void Backend::refreshOpenView() {
+    if (m_chatId.isEmpty()) {
+        loadRecentMessages();
+    } else if (!m_loadingHistory) {
+        // As in imessage-tui, keep the visible transcript current even if
+        // the realtime feed never delivered a particular message.
+        loadMessages(false);
+    }
+}
+
+void Backend::loadRecentMessages() {
+    if (!configured() || m_loadingRecent || m_error == Error::Password || (m_loadingChats && m_chatData.isEmpty()))
+        return;
+
+    // The Mac's database can expose a message without emitting a live event.
+    // Overlap requests so a message indexed slightly late is still picked up.
+    const auto requestedAt = QDateTime::currentMSecsSinceEpoch();
+    const auto after = m_lastRecentSync ? std::min(requestedAt, m_lastRecentSync) - recentSyncOverlap
+                                       : requestedAt - initialRecentWindow;
+    const auto body = json({
+        {"with", QJsonArray{"chats", "attachments"}},
+        {"after", after},
+        {"sort", "DESC"},
+        {"limit", messageLimit},
+    });
+    m_loadingRecent = true;
+    request(endpoint("/api/v1/message/query"), "POST", body, "application/json", requestTimeout,
+            [this, requestedAt, revision = m_activity](QNetworkReply *reply) {
+        m_loadingRecent = false;
+        const auto root = QJsonDocument::fromJson(reply->readAll()).object();
+        const auto messages = arrayResult(root, "messages");
+        if (!succeeded(reply) || appError(root) || !messages.isArray())
+            return;
+
+        m_lastRecentSync = requestedAt;
+        for (const auto &message : messages.toArray())
+            receiveRoutedMessage(message.toObject(), revision);
     });
 }
 
@@ -403,7 +498,7 @@ void Backend::send(const QString &text) {
                 setError(failure);
         } else {
             if (hasMessage) {
-                receiveMessage(message, chat);
+                receiveMessage(message, chat, m_activity);
             } else {
                 if (m_chatId == chat)
                     loadMessages();
@@ -466,13 +561,18 @@ void Backend::rebuildChats() {
     });
     QVariantList chats;
     for (const auto &id : keys) {
-        if (chats.size() >= chatLimit)
-            break;
         const auto entry = m_chatData.value(id);
+        if (chats.size() >= chatLimit) {
+            if (entry.observedOnly && id != m_chatId)
+                m_chatData.remove(id);
+            continue;
+        }
+        const QString service = id.section(';', 0, 0);
         chats.append(QVariantMap{
             {"id", id},
             {"title", chatName(entry.details)},
             {"preview", messageText(entry.latest)},
+            {"service", service == "SMS" || service == "RCS" ? service : QString()},
         });
     }
     if (m_chats != chats) {
@@ -499,7 +599,7 @@ void Backend::rebuildMessages() {
         m_messageData.remove(keys.takeFirst());
 
     const auto details = m_chatData.value(m_chatId).details;
-    const bool group = details.value("participants").toArray().size() > 1 || m_chatId.startsWith("iMessage;+;");
+    const bool group = details.value("participants").toArray().size() > 1 || m_chatId.section(';', 1, 1) == "+";
     QVariantList messages;
     for (const auto &id : keys) {
         const auto message = m_messageData.value(id).data;
@@ -522,152 +622,138 @@ void Backend::rebuildMessages() {
     }
 }
 
-void Backend::receiveMessage(const QJsonObject &message, const QString &chatId) {
-    const auto id = message.value("guid").toString();
-    if (chatId.isEmpty() || id.isEmpty() || isReaction(message))
-        return;
-
-    ++m_activity;
-    if (chatId == m_chatId) {
-        auto &stored = m_messageData[id];
-        applyFields(stored.data, message);
-        stored.activity = m_activity;
-        rebuildMessages();
+QString Backend::resolveEventChat(const QString &id) const {
+    if (m_chatData.contains(id))
+        return id;
+    QString match;
+    for (auto it = m_chatData.cbegin(); it != m_chatData.cend(); ++it) {
+        if (chatAliases(id, it.key())) {
+            if (!match.isEmpty())
+                return {};
+            match = it.key();
+        }
     }
-    auto chat = m_chatData.find(chatId);
-    if (chat == m_chatData.end()) {
-        loadChats();
-        return;
-    }
+    return match.isEmpty() ? id : match;
+}
 
-    if (chat->latest.value("guid").toString() == id || createdAt(message) >= createdAt(chat->latest)) {
-        if (chat->latest.value("guid").toString() == id)
-            applyFields(chat->latest, message);
-        else
-            chat->latest = message;
-        chat->activity = m_activity;
-        rebuildChats();
+void Backend::receiveRoutedMessage(const QJsonObject &message, quint64 revision) {
+    auto destinations = message.value("chats").toArray();
+    if (const auto id = message.value("chatGuid").toString(); !id.isEmpty())
+        destinations.append(QJsonObject{{"guid", id}});
+    QSet<QString> delivered;
+    for (const auto &value : destinations) {
+        const auto details = value.toObject();
+        const auto id = resolveEventChat(details.value("guid").toString());
+        if (!id.isEmpty() && !delivered.contains(id)) {
+            delivered.insert(id);
+            receiveMessage(message, id, revision, details);
+        }
     }
 }
 
-QUrl Backend::feedUrl() const {
-    QUrl url = endpoint("/socket.io/");
-    QUrlQuery query(url);
-    query.addQueryItem("EIO", "4");
-    query.addQueryItem("transport", "polling");
-    if (!m_feedSession.isEmpty())
-        query.addQueryItem("sid", QString::fromLatin1(m_feedSession.toPercentEncoding()));
-    url.setQuery(query);
-    return url;
+void Backend::receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
+                             const QJsonObject &details) {
+    const auto id = message.value("guid").toString();
+    if (id.isEmpty() || isReaction(message))
+        return;
+
+    // A REST reply that started before a live edit must keep the newer fields.
+    auto fields = message;
+    fields.remove("chats");
+    fields.remove("chatGuid");
+    if (chatId == m_chatId) {
+        auto &stored = m_messageData[id];
+        if (stored.activity <= revision) {
+            auto merged = stored.data;
+            applyFields(merged, fields);
+            if (merged != stored.data) {
+                stored = {merged, ++m_activity};
+                rebuildMessages();
+            }
+        }
+    }
+    auto chat = m_chatData.find(chatId);
+    if (chat == m_chatData.end()) {
+        auto discovered = details;
+        discovered.insert("guid", chatId);
+        if (discovered.value("chatIdentifier").toString().isEmpty())
+            discovered.insert("chatIdentifier", chatId.section(';', 2));
+        m_chatData.insert(chatId, {discovered, fields, ++m_activity, chatLimit, true});
+        rebuildChats();
+        return;
+    }
+
+    const bool sameMessage = chat->latest.value("guid").toString() == id;
+    const bool newerMessage = createdAt(fields) >= createdAt(chat->latest);
+    if ((!sameMessage && newerMessage) || (sameMessage && chat->activity <= revision)) {
+        auto merged = sameMessage ? chat->latest : QJsonObject{};
+        applyFields(merged, fields);
+        if (merged == chat->latest)
+            return;
+        chat->latest = merged;
+        chat->activity = ++m_activity;
+        rebuildChats();
+    }
 }
 
 void Backend::startFeed() {
     if (!configured())
         return;
     stopFeed();
-    readFeed();
-}
-
-void Backend::readFeed() {
-    m_feedRead = request(feedUrl(), "GET", {}, {}, m_feedSession.isEmpty() ? requestTimeout : m_feedTimeout,
-                         [this, revision = m_feedRevision](QNetworkReply *reply) {
-        if (revision != m_feedRevision)
-            return;
-        m_feedRead.clear();
-        if (rejected(reply)) {
-            stopFeed();
-            return;
-        }
-        if (!succeeded(reply)) {
-            retryFeed();
-            return;
-        }
-
-        const QByteArray payload = reply->readAll();
-        if (payload.isEmpty() || (m_feedSession.isEmpty() && !payload.startsWith('0'))) {
-            retryFeed();
-            return;
-        }
-        for (const auto &packet : payload.split(packetSeparator)) {
-            handleFeedPacket(packet);
-            if (revision != m_feedRevision)
-                return;
-        }
-        readFeed();
-    });
-}
-
-void Backend::writeFeed(const QByteArray &packet) {
-    if (!m_feedQueue.isEmpty())
-        m_feedQueue.append(packetSeparator);
-    m_feedQueue.append(packet);
-    flushFeed();
-}
-
-void Backend::flushFeed() {
-    if (m_feedWrite || m_feedQueue.isEmpty())
-        return;
-    const auto data = std::exchange(m_feedQueue, {});
-    m_feedWrite = request(feedUrl(), "POST", data, "text/plain;charset=UTF-8", requestTimeout,
-                          [this, revision = m_feedRevision](QNetworkReply *reply) {
-        if (revision != m_feedRevision)
-            return;
-        m_feedWrite.clear();
-        if (!succeeded(reply) || reply->readAll() != "ok") {
-            retryFeed();
-            return;
-        }
-        flushFeed();
-    });
+    QUrl url = endpoint("/socket.io/");
+    url.setScheme(url.scheme() == "https" ? "wss" : "ws");
+    QUrlQuery query(url);
+    query.addQueryItem("EIO", "4");
+    query.addQueryItem("transport", "websocket");
+    url.setQuery(query);
+    m_feedDeadline.start(requestTimeout);
+    m_socket.open(url);
 }
 
 void Backend::handleFeedPacket(const QByteArray &packet) {
-    if (packet.startsWith('0') && m_feedSession.isEmpty()) {
+    if (packet.startsWith('0') && !m_feedOpened) {
         const auto response = QJsonDocument::fromJson(packet.mid(1)).object();
-        m_feedSession = response.value("sid").toString().toUtf8();
-        if (m_feedSession.isEmpty()) {
+        if (response.value("sid").toString().isEmpty()) {
             retryFeed();
             return;
         }
         const auto interval = response.value("pingInterval").toInteger(25000);
         const auto timeout = response.value("pingTimeout").toInteger(20000);
-        m_feedTimeout = static_cast<int>(std::clamp<qint64>(
+        m_heartbeatTimeout = static_cast<int>(std::clamp<qint64>(
             std::clamp<qint64>(interval, 0, 180000) + std::clamp<qint64>(timeout, 0, 180000) + 5000,
             5000, 240000));
-        writeFeed("40");
+        m_feedOpened = true;
+        m_socket.send("40");
+    } else if (!m_feedOpened) {
+        return;
     } else if (packet.startsWith('2')) {
-        writeFeed("3" + packet.mid(1));
+        if (live())
+            m_feedDeadline.start(m_heartbeatTimeout);
+        m_socket.send("3" + packet.mid(1));
     } else if (packet.startsWith('1') || packet.startsWith("41") || packet.startsWith("44")) {
         retryFeed();
     } else if (packet.startsWith("40") && !live()) {
-        m_retryDelay = 1000;
+        m_retryDelay = initialRetryDelay;
+        m_feedDeadline.start(m_heartbeatTimeout);
         setLive(true);
         // REST fills the gap from before the event connection was opened.
         loadChats();
-        loadMessages();
-    } else if (packet.startsWith("42")) {
+        if (!m_loadingHistory)
+            loadMessages(false);
+        loadRecentMessages();
+    } else if (live() && packet.startsWith("42")) {
         const auto event = QJsonDocument::fromJson(packet.mid(2)).array();
-        if (event.size() != 2 || (event.first() != "new-message" && event.first() != "updated-message"))
+        if (event.size() < 2 || (event.first() != "new-message" && event.first() != "updated-message"))
             return;
-        const auto data = event.at(1).toObject();
-        const auto chats = data.value("chats").toArray();
-        const auto id = chats.isEmpty() ? data.value("chatGuid").toString()
-                                       : chats.first().toObject().value("guid").toString();
-        receiveMessage(data, id);
+        receiveRoutedMessage(event.at(1).toObject(), m_activity);
     }
 }
 
 void Backend::stopFeed() {
-    ++m_feedRevision;
     m_retry.stop();
-    m_feedSession.clear();
-    m_feedQueue.clear();
-    if (m_feedRead)
-        m_feedRead->abort();
-    if (m_feedWrite)
-        m_feedWrite->abort();
-    m_feedRead.clear();
-    m_feedWrite.clear();
+    m_feedDeadline.stop();
+    m_feedOpened = false;
+    m_socket.close();
     setLive(false);
 }
 

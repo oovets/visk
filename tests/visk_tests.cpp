@@ -1,3 +1,4 @@
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -11,6 +12,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QUrlQuery>
 #include <QtTest>
 
 #include "backend.h"
@@ -24,6 +26,15 @@ namespace {
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+QVariantMap chatRow(const Backend &backend, const QString &id) {
+    for (const auto &value : backend.chats()) {
+        const auto row = value.toMap();
+        if (row.value("id").toString() == id)
+            return row;
+    }
+    return {};
 }
 
 int lines(const QString &path) {
@@ -184,12 +195,184 @@ private slots:
         QCOMPARE(backend.messages().first().toMap().value("text").toString(), QString("Hello"));
 
         QTRY_VERIFY(backend.live() && server.canPublish());
+        QCOMPARE(server.socketRequests, 1);
+        const auto upgradeUrl = QUrl::fromEncoded(server.webSocketTarget);
+        const QUrlQuery query(upgradeUrl);
+        QCOMPARE(upgradeUrl.path(), QString("/socket.io/"));
+        QCOMPARE(query.queryItemValue("transport"), QString("websocket"));
+        QCOMPARE(query.queryItemValue("EIO"), QString("4"));
+        QCOMPARE(query.queryItemValue("guid", QUrl::FullyDecoded), QString(BlueBubblesFixture::password));
+        QVERIFY(server.webSocketTarget.contains("guid=test%2Bpass%26word%25"));
         server.publish("event", "Just in");
         QTRY_COMPARE(backend.messages().size(), 2);
-        QTRY_VERIFY(server.gotPong && server.canPublish());
+        QTRY_VERIFY(server.pongs == 1 && server.canPublish());
         server.publish("event", "Still here");
         QTRY_COMPARE(backend.messages().last().toMap().value("text").toString(), QString("Still here"));
         QCOMPARE(backend.messages().size(), 2);
+        QTRY_COMPARE(server.pongs, 2);
+    }
+
+    void backendRoutesEveryChatInALiveEvent() {
+        BlueBubblesFixture server;
+        const QString otherChat = "iMessage;-;other@example.invalid";
+        const QString thirdChat = "SMS;-;+46700000001";
+        server.chats.append(BlueBubblesFixture::conversation(otherChat, "Other"));
+        server.chats.append(BlueBubblesFixture::conversation(thirdChat, "Third"));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.chats().size() == 3 && backend.live() && server.canPublish());
+        backend.openChat(BlueBubblesFixture::chatId);
+        QTRY_COMPARE(backend.messages().size(), 1);
+
+        auto entry = BlueBubblesFixture::message("multiple-chats", "Shared");
+        entry.insert("chats", QJsonArray{QJsonObject{{"guid", otherChat}},
+                                        QJsonObject{{"guid", BlueBubblesFixture::chatId}}});
+        entry.insert("chatGuid", thirdChat);
+        server.publish(entry);
+        QTRY_COMPARE(backend.messages().size(), 2);
+        QCOMPARE(backend.messages().last().toMap().value("text").toString(), QString("Shared"));
+        QCOMPARE(chatRow(backend, otherChat).value("preview").toString(), QString("Shared"));
+        QCOMPARE(chatRow(backend, thirdChat).value("preview").toString(), QString("Shared"));
+    }
+
+    void backendOnlyUsesUnambiguousChatAliases_data() {
+        QTest::addColumn<QStringList>("knownChats");
+        QTest::addColumn<QString>("eventChat");
+        QTest::addColumn<bool>("matches");
+
+        const QString imessage = "iMessage;-;+46700000002";
+        const QString sms = "SMS;-;+46700000002";
+        const QString any = "any;-;+46700000002";
+        QTest::newRow("any event matches the sole concrete chat") << QStringList{imessage} << any << true;
+        QTest::newRow("concrete event matches the sole any chat") << QStringList{any} << sms << true;
+        QTest::newRow("different services stay separate") << QStringList{imessage} << sms << false;
+        QTest::newRow("ambiguous any event stays separate") << QStringList{imessage, sms} << any << false;
+        QTest::newRow("exact event chat takes priority") << QStringList{any, sms} << sms << false;
+    }
+
+    void backendOnlyUsesUnambiguousChatAliases() {
+        QFETCH(QStringList, knownChats);
+        QFETCH(QString, eventChat);
+        QFETCH(bool, matches);
+
+        BlueBubblesFixture server;
+        server.chats = QJsonArray();
+        for (const auto &id : knownChats)
+            server.chats.append(BlueBubblesFixture::conversation(id, "Known chat"));
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.chats().size() == knownChats.size() && backend.live() && server.canPublish());
+        backend.openChat(knownChats.first());
+        QTRY_VERIFY(!backend.loading());
+        auto entry = BlueBubblesFixture::message("aliased-id", "Incoming");
+        entry.insert("chatGuid", eventChat);
+        server.publish(entry);
+
+        QTRY_COMPARE(server.pongs, 1);
+        QCOMPARE(backend.messages().size(), matches ? 1 : 0);
+        if (matches) {
+            QCOMPARE(backend.messages().first().toMap().value("text").toString(), QString("Incoming"));
+            QCOMPARE(backend.chats().size(), knownChats.size());
+        } else if (!knownChats.contains(eventChat)) {
+            for (const auto &id : knownChats)
+                QCOMPARE(chatRow(backend, id).value("preview").toString(), QString());
+        }
+    }
+
+    void backendShowsIncomingSmsBeforeChatQueryListsIt() {
+        BlueBubblesFixture server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.chats().size() == 1 && backend.live() && server.canPublish());
+
+        const QString smsChat = "SMS;-;+46700000003";
+        auto entry = BlueBubblesFixture::message("first-sms", "First text");
+        entry.insert("chats", QJsonArray{BlueBubblesFixture::conversation(smsChat, "New SMS sender")});
+        server.publish(entry);
+
+        QTRY_COMPARE(backend.chats().size(), 2);
+        const auto sms = chatRow(backend, smsChat);
+        QCOMPARE(sms.value("title").toString(), QString("New SMS sender"));
+        QCOMPARE(sms.value("preview").toString(), QString("First text"));
+        QCOMPARE(backend.chats().first().toMap().value("id").toString(), smsChat);
+        backend.openChat(smsChat);
+        QTRY_VERIFY(!backend.loading());
+        QCOMPARE(backend.messages().size(), 1);
+        QCOMPARE(backend.messages().first().toMap().value("text").toString(), QString("First text"));
+    }
+
+    void backendCatchesUpOnFocusWithoutALiveEvent() {
+        BlueBubblesFixture server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        backend.setWindowActive(true);
+        QTRY_VERIFY(backend.chats().size() == 1 && backend.live());
+        const QString id = BlueBubblesFixture::chatId;
+        backend.openChat(id);
+        QTRY_VERIFY(backend.messages().size() == 1 && !backend.loading());
+        backend.setWindowActive(false);
+
+        const auto entry = BlueBubblesFixture::message("missed", "Arrived while away",
+                                                       QDateTime::currentMSecsSinceEpoch());
+        server.history[id].prepend(entry);
+        const auto requestsBefore = server.historyRequests.value(id);
+        backend.setWindowActive(true);
+
+        QTRY_VERIFY(server.historyRequests.value(id) > requestsBefore);
+        QTRY_COMPARE(backend.messages().size(), 2);
+        QCOMPARE(backend.messages().last().toMap().value("text").toString(), QString("Arrived while away"));
+        QVERIFY(backend.live());
+
+        const auto next = BlueBubblesFixture::message("missed-again", "Arrived while active",
+                                                       entry.value("dateCreated").toInteger() + 1);
+        server.history[id].prepend(next);
+        QTRY_COMPARE_WITH_TIMEOUT(backend.messages().size(), 3, 12500);
+        QCOMPARE(backend.messages().last().toMap().value("text").toString(), QString("Arrived while active"));
+    }
+
+    void backendCatchesUpInThePickerWithoutALiveEvent() {
+        BlueBubblesFixture server;
+        const QString smsChat = "SMS;-;+46700000004";
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        auto entry = BlueBubblesFixture::message("picker-sms", "New SMS in the picker", now);
+        entry.insert("chats", QJsonArray{BlueBubblesFixture::conversation(smsChat, "Another sender")});
+        server.recentMessages = {entry};
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        backend.setWindowActive(true);
+        QTRY_VERIFY(backend.live() && backend.chats().size() == 2);
+
+        QVERIFY(server.recentRequests > 0);
+        const auto after = server.recentRequest.value("after").toInteger();
+        QVERIFY(after > 0 && after < now);
+        QVERIFY(server.recentRequest.value("with").toArray().contains("chats"));
+        QVERIFY(server.historyRequests.isEmpty());
+        QCOMPARE(chatRow(backend, smsChat).value("preview").toString(), QString("New SMS in the picker"));
+    }
+
+    void backendReconnectsAndReconcilesOpenChat() {
+        BlueBubblesFixture server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Backend backend;
+        QVERIFY(backend.openConnection(server.url(), BlueBubblesFixture::password));
+        QTRY_VERIFY(backend.live() && server.canPublish() && backend.chats().size() == 1);
+        const QString id = BlueBubblesFixture::chatId;
+        backend.openChat(id);
+        QTRY_VERIFY(backend.messages().size() == 1 && !backend.loading());
+
+        server.history[id].prepend(BlueBubblesFixture::message("while-offline", "During reconnect"));
+        server.dropLiveSocket();
+        QTRY_VERIFY(!backend.live());
+        QTRY_VERIFY(backend.live() && server.canPublish());
+        QTRY_COMPARE(backend.messages().size(), 2);
+        QCOMPARE(backend.messages().last().toMap().value("text").toString(), QString("During reconnect"));
     }
 
     void wrongPasswordIsReportedWithoutItsValue() {

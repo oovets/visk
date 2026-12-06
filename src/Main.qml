@@ -170,6 +170,18 @@ ApplicationWindow {
         textFormat: Text.PlainText
     }
 
+    component LiveDot: Rectangle {
+        radius: width / 2
+        color: !backend.configured || backend.live ? theme.accent : win.quiet
+        Accessible.ignored: !backend.configured
+        Accessible.name: backend.live ? qsTr("Live") : qsTr("Live updates unavailable")
+        Accessible.role: Accessible.Indicator
+        ToolTip.visible: backend.configured && liveHover.hovered
+        ToolTip.text: Accessible.name
+        ToolTip.delay: 750
+        HoverHandler { id: liveHover }
+    }
+
     component Action: AbstractButton {
         id: action
         property bool filled: false
@@ -264,14 +276,12 @@ ApplicationWindow {
                 onClicked: win.showList()
             }
 
-            Rectangle {
+            LiveDot {
                 visible: !win.inChat && !(win.editingConnection && backend.configured)
                 Layout.leftMargin: 4
                 Layout.rightMargin: 5
                 Layout.preferredHeight: 8
                 Layout.preferredWidth: 8
-                radius: 4
-                color: theme.accent
             }
 
             Ink {
@@ -282,19 +292,11 @@ ApplicationWindow {
                 elide: Text.ElideRight
             }
 
-            Rectangle {
+            LiveDot {
                 visible: win.inChat
                 Layout.preferredHeight: 5
                 Layout.preferredWidth: 5
                 Layout.rightMargin: 5
-                radius: 3
-                color: backend.live ? theme.accent : win.quiet
-                Accessible.name: backend.live ? qsTr("Live") : qsTr("Live updates unavailable")
-                Accessible.role: Accessible.Indicator
-                ToolTip.visible: liveHover.hovered
-                ToolTip.text: Accessible.name
-                ToolTip.delay: 750
-                HoverHandler { id: liveHover }
             }
 
             Action {
@@ -438,6 +440,7 @@ ApplicationWindow {
                             id: chatRow
                             required property var modelData
                             required property int index
+                            readonly property string service: modelData.service || ""
                             width: chatList.width
                             height: 54
                             leftPadding: 12
@@ -445,6 +448,7 @@ ApplicationWindow {
                             hoverEnabled: true
                             focusPolicy: Qt.ClickFocus
                             Accessible.name: modelData.title
+                            Accessible.description: service
                             onClicked: {
                                 chatList.currentIndex = index
                                 win.showChat(modelData.id)
@@ -478,6 +482,13 @@ ApplicationWindow {
                                         maximumLineCount: 1
                                         visible: text !== ""
                                     }
+                                }
+
+                                Ink {
+                                    visible: text !== ""
+                                    text: chatRow.service
+                                    color: win.quiet
+                                    font.pixelSize: Math.max(10, win.textSize - 2)
                                 }
 
                                 Ink {

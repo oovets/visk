@@ -1,9 +1,10 @@
 #pragma once
 
+#include "websockettransport.h"
+
 #include <QHash>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
-#include <QPointer>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
@@ -39,6 +40,7 @@ public:
     bool configured() const { return !m_server.isEmpty(); }
     bool live() const { return m_live; }
 
+    void setWindowActive(bool active);
     Q_INVOKABLE bool openConnection(const QString &url, const QString &password);
     Q_INVOKABLE void openChat(const QString &id);
     Q_INVOKABLE void closeChat();
@@ -64,6 +66,7 @@ private:
         QJsonObject latest;
         quint64 activity = 0;
         qsizetype order = 0;
+        bool observedOnly = false;
     };
     struct Message {
         QJsonObject data;
@@ -78,38 +81,38 @@ private:
     void setLive(bool live);
     void loadChats();
     void loadContacts();
-    void loadMessages();
+    void loadMessages(bool reportErrors = true);
+    void loadRecentMessages();
+    void refreshOpenView();
     void rebuildChats();
     void rebuildMessages();
-    void receiveMessage(const QJsonObject &message, const QString &chatId);
+    void receiveRoutedMessage(const QJsonObject &message, quint64 revision);
+    void receiveMessage(const QJsonObject &message, const QString &chatId, quint64 revision,
+                        const QJsonObject &details = {});
+    QString resolveEventChat(const QString &id) const;
     QString chatName(const QJsonObject &chat) const;
     QString handleName(const QJsonObject &handle) const;
     QString messageText(const QJsonObject &message) const;
 
     void startFeed();
-    void readFeed();
-    void writeFeed(const QByteArray &packet);
-    void flushFeed();
     void handleFeedPacket(const QByteArray &packet);
     void stopFeed();
     void retryFeed();
-    QUrl feedUrl() const;
 
     QNetworkAccessManager m_network;
+    WebSocketTransport m_socket;
     QSet<QNetworkReply *> m_requests;
     QUrl m_server;
     QString m_password;
-    QByteArray m_feedSession;
-    QByteArray m_feedQueue;
-    QPointer<QNetworkReply> m_feedRead;
-    QPointer<QNetworkReply> m_feedWrite;
     QTimer m_retry;
-    int m_retryDelay = 1000;
-    int m_feedTimeout = 50000;
+    QTimer m_feedDeadline;
+    QTimer m_recentSync;
+    int m_retryDelay = 2000;
+    int m_heartbeatTimeout = 50000;
     quint64 m_connection = 0;
-    quint64 m_feedRevision = 0;
     quint64 m_historyRevision = 0;
     quint64 m_activity = 0;
+    qint64 m_lastRecentSync = 0;
     QHash<QString, Chat> m_chatData;
     QHash<QString, Message> m_messageData;
     QHash<QString, QString> m_contacts;
@@ -123,7 +126,9 @@ private:
     bool m_reloadChats = false;
     bool m_contactsRequested = false;
     bool m_loadingHistory = false;
+    bool m_loadingRecent = false;
     bool m_reloadHistory = false;
     bool m_sending = false;
+    bool m_feedOpened = false;
     bool m_live = false;
 };

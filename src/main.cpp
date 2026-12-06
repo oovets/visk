@@ -92,6 +92,11 @@ int main(int argc, char *argv[]) {
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     if (!window)
         return 1;
+    const auto updateActivity = [window, &backend] {
+        backend.setWindowActive(window->isActive() && window->isVisible());
+    };
+    QObject::connect(window, &QWindow::activeChanged, &backend, updateActivity);
+    QObject::connect(window, &QWindow::visibleChanged, &backend, updateActivity);
 
     const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT");
     if (QGuiApplication::platformName().startsWith("wayland")) {

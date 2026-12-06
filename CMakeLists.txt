@@ -13,6 +13,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 D
 find_package(LayerShellQt REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBYAML REQUIRED IMPORTED_TARGET yaml-0.1)
+pkg_check_modules(SOUP REQUIRED IMPORTED_TARGET libsoup-3.0>=3.8)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -22,7 +23,7 @@ add_library(visk_core STATIC ${visk_sources})
 target_include_directories(visk_core PUBLIC src)
 target_link_libraries(visk_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
-  PRIVATE PkgConfig::LIBYAML)
+  PRIVATE PkgConfig::LIBYAML PkgConfig::SOUP)
 target_compile_options(visk_core PUBLIC -Wall -Wextra)
 
 add_executable(visk src/main.cpp src/resources.qrc)
