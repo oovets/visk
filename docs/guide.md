@@ -4,6 +4,17 @@
 
 ## Install
 
+Download the x86-64 package from [GitHub Releases](https://github.com/oovets/visk/releases/latest).
+For Visk 0.1.0, run this from your downloads directory.
+
+```sh
+sudo pacman -U ./visk-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+Open **Visk** from your app launcher or run `visk`.
+
+### Build from source
+
 Build Visk from source on Arch Linux or Omarchy.
 
 ```sh
@@ -16,7 +27,9 @@ bin/build
 cmake --install build --prefix "$HOME/.local"
 ```
 
-Open **Visk** from your app launcher or run `~/.local/bin/visk`.
+Open **Visk** from your app launcher or run `~/.local/bin/visk`. For a source
+installation, use `~/.local/bin/` before the commands below if that directory
+is missing from your `PATH`.
 
 The default build uses Go to build the Telegram helper. To build for iMessage
 only, run `cmake -S . -B build -DVISK_ENABLE_TELEGRAM=OFF` before `bin/build`.
@@ -36,7 +49,7 @@ in **Connection settings** to reopen this screen. Visk saves the password in
 your desktop keyring.
 
 If your `imessage-tui` setup already exports `BB_SERVER_URL` and `BB_PASSWORD`,
-run `~/.local/bin/visk --import-environment` once to save them. The import needs
+run `visk --import-environment` once to save them. The import needs
 a keyring that supports Secret Service.
 
 Sending inline iMessage replies requires the BlueBubbles Private API.
@@ -49,7 +62,7 @@ Choose **Telegram** during setup or in **Connection settings**. If you have an
 To sign in to a new session, run the login command in a terminal.
 
 ```sh
-~/.local/bin/visk-telegram login
+visk-telegram login
 ```
 
 In the Telegram mobile app, open **Settings → Devices → Link Desktop Device**

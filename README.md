@@ -4,7 +4,7 @@
   <p><strong>iMessage and Telegram in one compact Linux window.</strong></p>
   <p>Show Visk with a custom keyboard shortcut and open chats directly from desktop notifications.</p>
   <p>
-    <a href="docs/guide.md#install"><strong>Build &amp; install</strong></a> ·
+    <a href="https://github.com/oovets/visk/releases/latest"><strong>Install for Arch</strong></a> ·
     <a href="docs/guide.md#connect-accounts">Connect accounts</a> ·
     <a href="docs/guide.md#keyboard-shortcuts">Keyboard shortcuts</a>
   </p>
@@ -21,7 +21,8 @@
 
 ## Get started
 
-Build Visk from source on Arch Linux or Omarchy, then open it from your app launcher.
+Install the Arch package on Arch Linux or Omarchy, or [build Visk from source](docs/guide.md#build-from-source).
+Then open Visk from your app launcher.
 For **iMessage**, Visk connects to a running BlueBubbles server on macOS.
 For **Telegram**, sign in with a QR code or reuse an existing `imessage-tui` session.
 

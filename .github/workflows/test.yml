@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main, master]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -12,7 +13,7 @@ jobs:
   test:
     name: Build and test
     runs-on: ubuntu-latest
-    # The app ships as an Arch package built against Arch's Qt, so it's tested there.
+    # Test against the same Qt distribution used by the Arch package.
     container: archlinux:latest
     defaults:
       run:
