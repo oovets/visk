@@ -1096,20 +1096,9 @@ ApplicationWindow {
             }
 
             background: Rectangle {
-                color: pane.active ? win.tint : paneHeader.hovered ? win.hovered : win.raised
+                color: pane.active ? win.selectedFill : paneHeader.hovered ? win.hovered : win.raised
                 border.width: paneHeader.activeFocus ? 1 : 0
-                border.color: theme.accent
-
-                Rectangle {
-                    visible: pane.active
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    anchors.topMargin: 5
-                    anchors.bottomMargin: 5
-                    width: 2
-                    color: theme.accent
-                }
+                border.color: win.quiet
             }
         }
 
@@ -1622,7 +1611,7 @@ ApplicationWindow {
                         height: 14
                         radius: 2
                         color: "transparent"
-                        border.color: win.splitOpen ? theme.accent : theme.foreground
+                        border.color: theme.foreground
                         border.width: 1
 
                         Rectangle {
