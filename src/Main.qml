@@ -36,7 +36,7 @@ ApplicationWindow {
     readonly property bool splitOpen: panes.length > 1
     readonly property bool inChat: backend.chatId !== "" && !setupVisible && !choosingSplit
     readonly property bool setupVisible: editingConnection || (!backend.configured && !connection.busy)
-    readonly property bool popupOpen: help.visible || discardDialog.visible || aliasDialog.visible
+    readonly property bool popupOpen: help.visible || discardDialog.visible || settingsDialog.visible
                                       || connectionDialog.visible || palette.visible || mentionDialog.visible
     readonly property bool imageViewerOpen: fullImageWindow.visible
     readonly property bool mediaPlayerOpen: mediaWindow.visible
@@ -265,7 +265,7 @@ ApplicationWindow {
         win.editingConnection = false
         help.close()
         discardDialog.close()
-        aliasDialog.close()
+        settingsDialog.close()
         connectionDialog.close()
         win.showVisk()
         win.focusPage()
@@ -451,7 +451,7 @@ ApplicationWindow {
             return
         }
         help.close()
-        aliasDialog.close()
+        settingsDialog.close()
         connectionDialog.close()
         win.closeImageViewer(false)
         win.closeMediaPlayer(false)
@@ -472,7 +472,7 @@ ApplicationWindow {
         } else {
             help.close()
             discardDialog.close()
-            aliasDialog.close()
+            settingsDialog.close()
             connectionDialog.close()
         }
     }
@@ -488,7 +488,7 @@ ApplicationWindow {
         function onChatChanged() {
             if (win.displayedChat === backend.chatId)
                 return
-            aliasDialog.close()
+            settingsDialog.close()
             win.displayedChat = backend.chatId
             composer.text = win.drafts[backend.chatId] || ""
             win.restoreFailedDraft()
@@ -532,18 +532,18 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "F1"
-        enabled: !aliasDialog.visible && !connectionDialog.visible
+        enabled: !settingsDialog.visible && !connectionDialog.visible
         onActivated: help.opened ? help.close() : help.open()
     }
     Shortcut {
         sequence: "Ctrl+?"
-        enabled: !aliasDialog.visible && !connectionDialog.visible
+        enabled: !settingsDialog.visible && !connectionDialog.visible
         onActivated: help.opened ? help.close() : help.open()
     }
     Shortcut {
         sequence: "F2"
-        enabled: editAliasButton.visible && !win.popupOpen
-        onActivated: aliasDialog.edit()
+        enabled: win.inChat && backend.canAliasActiveContact && !win.popupOpen
+        onActivated: settingsDialog.editAlias()
     }
     Shortcut { sequence: "Ctrl+Q"; enabled: !win.popupOpen; onActivated: win.requestQuit() }
     Shortcut { sequence: "Ctrl+W"; enabled: !win.popupOpen; onActivated: win.hide() }
@@ -589,7 +589,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: backend.configured && !win.setupVisible && !aliasDialog.visible
+        enabled: backend.configured && !win.setupVisible && !settingsDialog.visible
                  && !connectionDialog.visible && !discardDialog.visible && !mentionDialog.visible
         onActivated: palette.visible ? palette.close() : palette.show()
     }
@@ -614,8 +614,8 @@ ApplicationWindow {
                 mentionDialog.close()
             else if (connectionDialog.visible)
                 connectionDialog.close()
-            else if (aliasDialog.visible)
-                aliasDialog.close()
+            else if (settingsDialog.visible)
+                settingsDialog.close()
             else if (discardDialog.visible)
                 discardDialog.close()
             else if (help.visible)
@@ -1573,10 +1573,10 @@ ApplicationWindow {
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 52
-            Layout.leftMargin: 13
-            Layout.rightMargin: 12
-            spacing: 6
+            Layout.preferredHeight: 44
+            Layout.leftMargin: 9
+            Layout.rightMargin: 8
+            spacing: 4
 
             Action {
                 visible: win.inChat || win.choosingSplit || win.catchingUp
@@ -1587,22 +1587,13 @@ ApplicationWindow {
                 onClicked: win.choosingSplit ? win.cancelSplitChoice() : win.showList()
             }
 
-            LiveDot {
-                visible: !win.inChat && !win.choosingSplit && !win.catchingUp
-                         && !(win.editingConnection && backend.configured)
-                Layout.leftMargin: 4
-                Layout.rightMargin: 5
-                Layout.preferredHeight: 8
-                Layout.preferredWidth: 8
-            }
-
             Avatar {
                 objectName: "chatAvatar"
                 visible: backend.showAvatars && win.inChat && !win.splitOpen
                 title: backend.chatTitle
                 source: (backend.chats.find(row => row.id === backend.chatId) || {}).avatar || ""
                 key: backend.chatId
-                size: Math.max(28, win.textSize + 16)
+                size: Math.max(26, win.textSize + 13)
             }
 
             ColumnLayout {
@@ -1614,7 +1605,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: win.choosingSplit ? qsTr("Choose a second conversation")
                           : win.catchingUp ? qsTr("Catch up")
-                          : win.inChat && !win.splitOpen ? backend.chatTitle : "Visk"
+                          : win.inChat && !win.splitOpen ? backend.chatTitle : ""
                     font.weight: Font.DemiBold
                     font.pixelSize: win.textSize + 2
                     elide: Text.ElideRight
@@ -1641,23 +1632,6 @@ ApplicationWindow {
                 text: qsTr("Catch up")
                 iconSize: Math.max(10, win.textSize - 1)
                 onClicked: win.showCatchUp()
-            }
-
-            LiveDot {
-                visible: win.inChat
-                Layout.preferredHeight: 5
-                Layout.preferredWidth: 5
-                Layout.rightMargin: 5
-            }
-
-            Action {
-                id: editAliasButton
-                objectName: "editAliasButton"
-                visible: win.inChat && backend.canAliasActiveContact
-                text: "✎"
-                description: qsTr("Edit contact alias")
-                iconSize: win.textSize + 5
-                onClicked: aliasDialog.edit()
             }
 
             Action {
@@ -1692,13 +1666,19 @@ ApplicationWindow {
 
             Action {
                 objectName: "settingsButton"
-                visible: backend.configured && !win.setupVisible && !win.inChat && !win.choosingSplit
-                         && !win.catchingUp
-                enabled: !backend.sending
-                text: "⋯"
-                description: qsTr("Connection settings")
-                iconSize: win.textSize + 7
-                onClicked: connectionDialog.openProvider(false)
+                visible: backend.configured && !win.setupVisible && !win.choosingSplit && !win.catchingUp
+                description: qsTr("Settings")
+                onClicked: settingsDialog.show()
+
+                contentItem: Item {
+                    implicitWidth: 16
+                    implicitHeight: 16
+
+                    GearIcon {
+                        anchors.centerIn: parent
+                        size: 16
+                    }
+                }
             }
 
             Action {
@@ -3116,7 +3096,9 @@ ApplicationWindow {
               when: win.inChat, run: () => win.toggleSplit() },
             { label: qsTr("Swap split view panes"), key: "Ctrl+Shift+D", when: win.inChat && win.splitOpen,
               run: () => win.swapPanes() },
-            { label: qsTr("Edit contact alias"), key: "F2", when: editAliasButton.visible, run: () => aliasDialog.edit() },
+            { label: qsTr("Edit contact alias"), key: "F2", when: win.inChat && backend.canAliasActiveContact,
+              run: () => settingsDialog.editAlias() },
+            { label: qsTr("Settings"), when: true, run: () => settingsDialog.show() },
             { label: qsTr("Toggle timestamps"), key: "Ctrl+T", when: true,
               run: () => win.showTimestamps = !win.showTimestamps },
             { label: qsTr("Toggle reactions"), key: "Ctrl+R", when: true,
@@ -3413,31 +3395,45 @@ ApplicationWindow {
         }
     }
 
+    // Settings: the open contact's alias, the connection and the names that
+    // mention you, with room for more.
     Popup {
-        id: aliasDialog
-        objectName: "aliasDialog"
+        id: settingsDialog
+        objectName: "settingsDialog"
         property string chatId: ""
+        // Whether the open conversation is a contact that can have an alias.
+        property bool showsAlias: false
         property bool hadAlias: false
         property bool saveFailed: false
         anchors.centerIn: Overlay.overlay
         width: Math.min(win.width - 28, 327)
         modal: true
         focus: true
-        closePolicy: Popup.CloseOnEscape
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         padding: 16
         Overlay.modal: Rectangle { color: theme.light ? "#40000000" : "#99000000" }
         onOpened: {
-            aliasField.forceActiveFocus()
-            aliasField.selectAll()
+            if (showsAlias) {
+                aliasField.forceActiveFocus()
+                aliasField.selectAll()
+            } else {
+                closeSettings.forceActiveFocus()
+            }
         }
         onClosed: Qt.callLater(win.focusPage)
 
-        function edit() {
+        function show() {
             chatId = backend.chatId
-            aliasField.text = backend.contactAlias(chatId)
+            showsAlias = win.inChat && backend.canAliasActiveContact
+            aliasField.text = showsAlias ? backend.contactAlias(chatId) : ""
             hadAlias = aliasField.text !== ""
             saveFailed = false
             open()
+        }
+
+        function editAlias() {
+            if (win.inChat && backend.canAliasActiveContact)
+                show()
         }
 
         function save(alias) {
@@ -3445,6 +3441,12 @@ ApplicationWindow {
                 close()
             else
                 saveFailed = true
+        }
+
+        // Closes settings before opening the next dialog, which takes the focus.
+        function openFrom(next) {
+            close()
+            next()
         }
 
         background: Rectangle {
@@ -3456,58 +3458,137 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            spacing: 12
-
-            Ink {
-                Layout.fillWidth: true
-                text: qsTr("Edit contact alias")
-                font.pixelSize: win.textSize + 3
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-            }
-
-            Field {
-                id: aliasField
-                objectName: "contactAliasField"
-                Layout.fillWidth: true
-                maximumLength: 100
-                placeholderText: qsTr("Alias")
-                Accessible.name: placeholderText
-                onTextEdited: aliasDialog.saveFailed = false
-                onAccepted: if (saveAlias.enabled) aliasDialog.save(text)
-            }
-
-            Ink {
-                Layout.fillWidth: true
-                visible: aliasDialog.saveFailed
-                text: qsTr("Could not save the alias.")
-                wrapMode: Text.Wrap
-            }
-
-            Action {
-                objectName: "removeAliasButton"
-                visible: aliasDialog.hadAlias
-                text: qsTr("Remove alias")
-                onClicked: aliasDialog.save("")
-            }
+            spacing: 10
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
 
-                Item { Layout.fillWidth: true }
-                Action {
-                    text: qsTr("Cancel")
-                    onClicked: aliasDialog.close()
+                Ink {
+                    Layout.fillWidth: true
+                    text: qsTr("Settings")
+                    font.pixelSize: win.textSize + 3
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
                 }
+
                 Action {
-                    id: saveAlias
-                    objectName: "saveAliasButton"
-                    text: qsTr("Save")
-                    filled: true
-                    enabled: aliasDialog.hadAlias || aliasField.text.trim() !== ""
-                    onClicked: aliasDialog.save(aliasField.text)
+                    id: closeSettings
+                    objectName: "closeSettingsButton"
+                    text: "×"
+                    description: qsTr("Close")
+                    iconSize: win.textSize + 6
+                    onClicked: settingsDialog.close()
                 }
+            }
+
+            ColumnLayout {
+                objectName: "aliasSettings"
+                visible: settingsDialog.showsAlias
+                Layout.fillWidth: true
+                spacing: 6
+
+                Ink {
+                    Layout.fillWidth: true
+                    text: qsTr("Contact alias")
+                    color: win.quiet
+                    font.pixelSize: Math.max(10, win.textSize - 2)
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Field {
+                        id: aliasField
+                        objectName: "contactAliasField"
+                        Layout.fillWidth: true
+                        maximumLength: 100
+                        placeholderText: qsTr("Alias")
+                        Accessible.name: placeholderText
+                        onTextEdited: settingsDialog.saveFailed = false
+                        onAccepted: if (saveAlias.enabled) settingsDialog.save(text)
+                    }
+
+                    Action {
+                        id: saveAlias
+                        objectName: "saveAliasButton"
+                        text: qsTr("Save")
+                        filled: true
+                        enabled: settingsDialog.hadAlias || aliasField.text.trim() !== ""
+                        onClicked: settingsDialog.save(aliasField.text)
+                    }
+                }
+
+                Ink {
+                    Layout.fillWidth: true
+                    visible: settingsDialog.saveFailed
+                    text: qsTr("Could not save the alias.")
+                    wrapMode: Text.Wrap
+                }
+
+                Action {
+                    objectName: "removeAliasButton"
+                    visible: settingsDialog.hadAlias
+                    text: qsTr("Remove alias")
+                    onClicked: settingsDialog.save("")
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    Layout.preferredHeight: 1
+                    color: win.divider
+                }
+            }
+
+            Ink {
+                Layout.fillWidth: true
+                text: qsTr("Connection")
+                color: win.quiet
+                font.pixelSize: Math.max(10, win.textSize - 2)
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                LiveDot {
+                    objectName: "liveStatus"
+                    Layout.preferredWidth: 8
+                    Layout.preferredHeight: 8
+                    Layout.leftMargin: 2
+                }
+
+                Ink {
+                    Layout.fillWidth: true
+                    text: backend.live ? qsTr("Live") : qsTr("Live updates unavailable")
+                    elide: Text.ElideRight
+                }
+            }
+
+            Action {
+                objectName: "connectionSettingsButton"
+                Layout.fillWidth: true
+                enabled: !backend.sending
+                text: qsTr("Connection settings")
+                onClicked: settingsDialog.openFrom(() => connectionDialog.openProvider(false))
+            }
+
+            Action {
+                Layout.fillWidth: true
+                text: qsTr("Mention names")
+                onClicked: settingsDialog.openFrom(() => mentionDialog.edit())
+            }
+
+            Action {
+                Layout.fillWidth: true
+                text: qsTr("Keyboard shortcuts")
+                onClicked: settingsDialog.openFrom(() => help.open())
             }
         }
     }

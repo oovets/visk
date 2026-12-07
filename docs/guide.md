@@ -59,7 +59,8 @@ only, run `cmake -S . -B build -DVISK_ENABLE_TELEGRAM=OFF` before `bin/build`.
 ## Connect accounts
 
 Connect either service during setup. To add or change a connection later, click
-**⋯** in the conversation list to open **Connection settings**.
+the gear to open **Settings**, then **Connection settings**. Settings also shows
+whether live updates are working.
 
 ### iMessage via BlueBubbles
 
@@ -140,8 +141,8 @@ On macOS, use **Command (⌘)** for shortcuts shown with **Ctrl**.
   event in your calendar app. When the newest message asks a question, suggested
   replies appear above the writing field. Click one to put it in the field.
   Visk reads these on your computer and sends nothing anywhere.
-- Open a direct conversation and click the pencil or press **F2** to set a
-  local contact alias. Remove the alias in the same dialog to restore the
+- Open a direct conversation and click the gear or press **F2** to set a
+  local contact alias in **Settings**. Remove the alias there to restore the
   original name.
 - Press **Ctrl+D** in a chat to choose a second conversation. The chats appear
   one above the other, or side by side when the window is wider than 720
