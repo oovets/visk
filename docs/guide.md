@@ -144,8 +144,12 @@ On macOS, use **Command (⌘)** for shortcuts shown with **Ctrl**.
   local contact alias. Remove the alias in the same dialog to restore the
   original name.
 - Press **Ctrl+D** in a chat to choose a second conversation. The chats appear
-  one above the other. Click either chat to write in it. Press **Ctrl+D** again
-  to return to the selected conversation.
+  one above the other, or side by side when the window is wider than 720
+  pixels. Click either chat, or press **Ctrl+1** or **Ctrl+2**, to write in it:
+  the writing field moves to that chat and names who the message goes to.
+  Drag the line between the chats to resize them, which Visk remembers, or
+  double-click it to share the space evenly. **Ctrl+Shift+D** swaps the chats.
+  Press **Ctrl+D** again to return to the selected conversation.
 - Hover over a message and click **↩** to reply. The original appears above the
   writing field until you send the reply or close the quote. In the chat,
   replies show a short quote and who sent it. Reactions sit on the corner of
@@ -200,6 +204,8 @@ On macOS, use **Command (⌘)** for **Ctrl**.
 | F2 | Edit the current contact's alias |
 | Ctrl+↑ / Ctrl+↓ on Linux, ⌘⌥↑ / ⌘⌥↓ on macOS | Grow or shrink the window |
 | Ctrl+D | Open or close the split view |
+| Ctrl+1 / Ctrl+2 | Write in the first or second chat of the split view |
+| Ctrl+Shift+D | Swap the chats in the split view |
 | Ctrl+R | Show or hide message reactions |
 | Ctrl+Shift+A | Show or hide avatars, which Visk remembers |
 | Ctrl+Shift+R | Reload the current view |

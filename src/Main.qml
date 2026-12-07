@@ -232,6 +232,20 @@ ApplicationWindow {
         }
     }
 
+    // Ctrl+1 and Ctrl+2: write to the first or second pane of split view.
+    function focusPane(index) {
+        const pane = win.panes[index]
+        if (win.splitOpen && pane && pane.id)
+            win.showChat(pane.id)
+    }
+
+    function swapPanes() {
+        if (!win.splitOpen)
+            return
+        backend.swapPanes()
+        win.focusPage()
+    }
+
     function cancelSplitChoice() {
         win.closeSearch()
         win.choosingSplit = false
@@ -560,6 +574,13 @@ ApplicationWindow {
         sequence: "Ctrl+D"
         enabled: !win.popupOpen && (win.inChat || win.choosingSplit)
         onActivated: win.toggleSplit()
+    }
+    Shortcut { sequence: "Ctrl+1"; enabled: !win.popupOpen && win.inChat && win.splitOpen; onActivated: win.focusPane(0) }
+    Shortcut { sequence: "Ctrl+2"; enabled: !win.popupOpen && win.inChat && win.splitOpen; onActivated: win.focusPane(1) }
+    Shortcut {
+        sequence: "Ctrl+Shift+D"
+        enabled: !win.popupOpen && win.inChat && win.splitOpen
+        onActivated: win.swapPanes()
     }
     Shortcut {
         sequence: "Ctrl+F"
@@ -1033,6 +1054,8 @@ ApplicationWindow {
         id: pane
         required property var paneData
         property bool second: false
+        // Room the floating composer covers at the bottom, when it is over this pane.
+        property real reserve: 0
         readonly property string chatId: paneData.id || ""
         readonly property bool active: chatId !== "" && backend.chatId === chatId
         property var displayedMessages: []
@@ -1089,15 +1112,29 @@ ApplicationWindow {
                 text: paneHeader.text
                 color: pane.active ? theme.foreground : win.quiet
                 font.pixelSize: Math.max(11, win.textSize - 1)
-                font.weight: Font.DemiBold
+                font.weight: pane.active ? Font.Bold : Font.DemiBold
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
+                Behavior on color { ColorAnimation { duration: 180 } }
             }
 
             background: Rectangle {
                 color: pane.active ? win.selectedFill : paneHeader.hovered ? win.hovered : win.raised
                 border.width: paneHeader.activeFocus ? 1 : 0
                 border.color: win.quiet
+                Behavior on color { ColorAnimation { duration: 180 } }
+
+                // A thin neutral rule under the active pane's name.
+                Rectangle {
+                    objectName: "activePaneMark"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 2
+                    color: theme.foreground
+                    opacity: pane.active ? 0.45 : 0
+                    Behavior on opacity { NumberAnimation { duration: 180 } }
+                }
             }
         }
 
@@ -1109,15 +1146,27 @@ ApplicationWindow {
             Layout.leftMargin: 13
             Layout.rightMargin: 13
             Layout.topMargin: win.splitOpen ? 4 : 7
-            Layout.bottomMargin: win.splitOpen ? 4 : 7
             clip: true
             spacing: 0
             topMargin: 4
-            bottomMargin: 4
+            // Messages scroll on under the composer; the newest stops above it.
+            bottomMargin: Math.max(win.splitOpen ? 4 : 7, pane.reserve)
             cacheBuffer: 150
             verticalLayoutDirection: ListView.BottomToTop
             model: pane.displayedMessages
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
+            // The pane you aren't writing to steps back a little.
+            opacity: win.splitOpen && !pane.active ? 0.8 : 1
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+
+            // Whether the newest message was in view before the margin changed;
+            // if so it stays in view as the composer grows or moves.
+            property bool followsNewest: true
+            onContentYChanged: followsNewest = atYEnd
+            onBottomMarginChanged: {
+                if (followsNewest)
+                    positionViewAtBeginning()
+            }
 
             TapHandler {
                 enabled: win.splitOpen && !pane.active
@@ -1985,46 +2034,187 @@ ApplicationWindow {
             }
 
             Item {
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 0
+                id: conversationArea
+                objectName: "conversationArea"
+                // Wide windows put the panes side by side; narrow ones stack them.
+                readonly property bool sideBySide: width >= 720
+                readonly property string layoutKey: sideBySide ? "sideBySide" : "stacked"
+                readonly property real extent: sideBySide ? width : height
+                // The first pane's share of split view, remembered per layout.
+                property real ratio: 0.5
+                property bool dragging: false
+                // Fades the second pane and the divider in. The panes take their
+                // places at once, so what you click is where it is drawn.
+                property real splitProgress: win.splitOpen ? 1 : 0
+                readonly property real firstExtent: Math.round(win.splitOpen ? extent * ratio : extent)
+                readonly property int activeIndex: win.splitOpen && win.panes.length > 1
+                                                   && win.panes[1].id === backend.chatId ? 1 : 0
+                readonly property real composerReserve: composerCard.height + 2 * composerCard.gap
+                property int shownIndex: 0
 
-                    ConversationPane {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.preferredHeight: 1
-                        paneData: win.panes[0] || ({})
+                // Where the composer sits over a pane.
+                function composerBox(index) {
+                    const pane = index === 1 ? secondPane : firstPane
+                    const gap = composerCard.gap
+                    return Qt.rect(pane.x + gap, pane.y + pane.height - composerCard.height - gap,
+                                   Math.max(0, pane.width - 2 * gap), composerCard.height)
+                }
+
+                // The composer moves at once, so it is clicked where it is drawn;
+                // a pane of glass slides over from where it was, while it fades in.
+                onActiveIndexChanged: {
+                    const from = composerBox(shownIndex)
+                    shownIndex = activeIndex
+                    composerGlide.stop()
+                    if (!win.splitOpen || !win.visible)
+                        return
+                    composerGhost.x = from.x
+                    composerGhost.y = from.y
+                    composerGhost.width = from.width
+                    composerGhost.height = from.height
+                    const to = composerBox(activeIndex)
+                    ghostX.to = to.x
+                    ghostY.to = to.y
+                    ghostWidth.to = to.width
+                    ghostHeight.to = to.height
+                    composerGlide.start()
+                }
+
+                function loadRatio() {
+                    conversationArea.ratio = backend.splitRatio(conversationArea.layoutKey)
+                }
+
+                onLayoutKeyChanged: loadRatio()
+                Component.onCompleted: loadRatio()
+
+                Behavior on ratio {
+                    enabled: !conversationArea.dragging
+                    NumberAnimation { duration: 200; easing.type: Easing.OutCubic }
+                }
+                Behavior on splitProgress { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+                ConversationPane {
+                    id: firstPane
+                    x: 0
+                    y: 0
+                    width: conversationArea.sideBySide ? conversationArea.firstExtent : conversationArea.width
+                    height: conversationArea.sideBySide ? conversationArea.height : conversationArea.firstExtent
+                    paneData: win.panes[0] || ({})
+                    reserve: conversationArea.activeIndex === 0 ? conversationArea.composerReserve : 0
+                }
+
+                ConversationPane {
+                    id: secondPane
+                    visible: win.splitOpen
+                    opacity: conversationArea.splitProgress
+                    x: conversationArea.sideBySide ? conversationArea.firstExtent : 0
+                    y: conversationArea.sideBySide ? 0 : conversationArea.firstExtent
+                    width: conversationArea.sideBySide ? conversationArea.width - conversationArea.firstExtent
+                                                       : conversationArea.width
+                    height: conversationArea.sideBySide ? conversationArea.height
+                                                        : conversationArea.height - conversationArea.firstExtent
+                    second: true
+                    paneData: win.panes[1] || ({})
+                    reserve: conversationArea.activeIndex === 1 ? conversationArea.composerReserve : 0
+                }
+
+                SplitDivider {
+                    visible: win.splitOpen
+                    opacity: conversationArea.splitProgress
+                    orientation: conversationArea.sideBySide ? Qt.Horizontal : Qt.Vertical
+                    x: conversationArea.sideBySide ? conversationArea.firstExtent - width / 2 : 0
+                    y: conversationArea.sideBySide ? 0 : conversationArea.firstExtent - height / 2
+                    color: win.divider
+                    activeColor: theme.foreground
+                    onMoved: function(position) {
+                        conversationArea.dragging = true
+                        conversationArea.ratio = Math.min(0.8, Math.max(0.2, position / conversationArea.extent))
                     }
-
-                    Rectangle {
-                        visible: win.splitOpen
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 1
-                        color: win.divider
+                    onReleased: {
+                        conversationArea.dragging = false
+                        backend.setSplitRatio(conversationArea.layoutKey, conversationArea.ratio)
                     }
-
-                    ConversationPane {
-                        visible: win.splitOpen
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.preferredHeight: 1
-                        second: true
-                        paneData: win.panes[1] || ({})
+                    onReset: {
+                        conversationArea.dragging = false
+                        conversationArea.ratio = 0.5
+                        backend.setSplitRatio(conversationArea.layoutKey, 0.5)
                     }
+                }
 
-                    Rectangle {
+                GlassCard {
+                    id: composerGhost
+                    z: 3
+                    visible: composerGlide.running
+                    radius: Math.min(composerCard.radius, height / 2)
+                    borderColor: win.divider
+                    solid: composerCard.solid
+                }
+
+                ParallelAnimation {
+                    id: composerGlide
+                    onRunningChanged: {
+                        if (!running)
+                            composerCard.opacity = 1
+                    }
+                    NumberAnimation { id: ghostX; target: composerGhost; property: "x"; duration: 240; easing.type: Easing.OutCubic }
+                    NumberAnimation { id: ghostY; target: composerGhost; property: "y"; duration: 240; easing.type: Easing.OutCubic }
+                    NumberAnimation { id: ghostWidth; target: composerGhost; property: "width"; duration: 240; easing.type: Easing.OutCubic }
+                    NumberAnimation { id: ghostHeight; target: composerGhost; property: "height"; duration: 240; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: composerGhost; property: "opacity"; from: 1; to: 0; duration: 240; easing.type: Easing.InQuad }
+                    NumberAnimation { target: composerCard; property: "opacity"; from: 0; to: 1; duration: 240; easing.type: Easing.InQuad }
+                }
+
+                // One composer, over the bottom of whichever pane is active.
+                FloatingComposer {
+                    id: composerCard
+                    objectName: "floatingComposer"
+                    readonly property real gap: 10
+                    readonly property var pane: conversationArea.activeIndex === 1 ? secondPane : firstPane
+                    z: 4
+                    x: pane.x + gap
+                    y: pane.y + pane.height - height - gap
+                    width: Math.max(0, pane.width - 2 * gap)
+                    expanded: composer.activeFocus || composer.text !== "" || Boolean(win.activeReply.id)
+                    solid: composer.activeFocus || composer.text !== ""
+                    radius: win.rounded ? 22 : Math.min(theme.radius, 8)
+                    borderColor: win.divider
+                    backgroundName: "composerBackground"
+                    onBackgroundPressed: composer.forceActiveFocus()
+
+                    // Who the message goes to, when split view leaves room for doubt.
+                    RowLayout {
+                        objectName: "composerRecipient"
+                        visible: win.splitOpen && composerCard.expanded
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 1
-                        color: win.divider
+                        Layout.leftMargin: win.rounded ? 10 : 6
+                        Layout.rightMargin: 6
+                        Layout.topMargin: 2
+                        spacing: 6
+
+                        Avatar {
+                            visible: backend.showAvatars
+                            title: backend.chatTitle
+                            source: (backend.chats.find(row => row.id === backend.chatId) || {}).avatar || ""
+                            key: backend.chatId
+                            size: Math.max(16, win.textSize + 4)
+                        }
+
+                        Ink {
+                            Layout.fillWidth: true
+                            text: qsTr("To %1").arg(backend.chatTitle)
+                            color: win.quiet
+                            font.pixelSize: Math.max(10, win.textSize - 2)
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
                     }
 
                     RowLayout {
                         objectName: "replyDraftPreview"
                         visible: Boolean(win.activeReply.id)
                         Layout.fillWidth: true
-                        Layout.leftMargin: 11
-                        Layout.rightMargin: 11
-                        Layout.topMargin: 7
+                        Layout.leftMargin: win.rounded ? 10 : 6
+                        Layout.rightMargin: 2
                         spacing: 7
 
                         Rectangle {
@@ -2080,9 +2270,9 @@ ApplicationWindow {
                                                            ? smartText.quickReplies(latest.text || "") : []
                         visible: suggestions.length > 0 && composer.text === ""
                         Layout.fillWidth: true
-                        Layout.leftMargin: 11
-                        Layout.rightMargin: 11
-                        Layout.topMargin: 9
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 4
+                        Layout.topMargin: 2
                         spacing: 6
                         Accessible.name: qsTr("Suggested replies")
                         Accessible.role: Accessible.Grouping
@@ -2103,35 +2293,34 @@ ApplicationWindow {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Layout.margins: 11
-                        Layout.topMargin: win.activeReply.id ? 4 : quickReplies.visible ? 7 : 11
-                        spacing: 7
+                        spacing: 4
 
                         ScrollView {
+                            id: composerScroll
+                            // Room for three or four lines before the text scrolls inside.
+                            readonly property real lineHeight: Math.ceil(win.textSize * 1.4)
+                            readonly property real maxHeight: lineHeight * (win.splitOpen ? 3 : 4) + 18
                             Layout.fillWidth: true
-                            Layout.preferredHeight: Math.max(41, Math.min(win.splitOpen ? 82 : 115, composer.contentHeight + 19))
+                            Layout.preferredHeight: composerCard.expanded
+                                ? Math.max(38, Math.min(maxHeight, composer.contentHeight + 18))
+                                : Math.max(32, lineHeight + 14)
                             clip: true
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                             ScrollBar.vertical.policy: ScrollBar.AlwaysOff
-
-                            background: Rectangle {
-                                objectName: "composerBackground"
-                                color: win.raised
-                                radius: win.rounded ? Math.min(20, height / 2) : Math.min(theme.radius, 8)
-                                border.width: 1
-                                border.color: win.divider
-                            }
+                            background: null
 
                             TextArea {
                                 id: composer
                                 objectName: "composer"
-                                leftPadding: win.rounded ? 15 : 11
-                                rightPadding: win.rounded ? 15 : 11
-                                topPadding: 10
-                                bottomPadding: 8
+                                leftPadding: win.rounded ? 12 : 8
+                                rightPadding: win.rounded ? 8 : 6
+                                topPadding: composerCard.expanded ? 9 : 7
+                                bottomPadding: composerCard.expanded ? 9 : 7
                                 wrapMode: TextEdit.Wrap
                                 textFormat: TextEdit.PlainText
                                 font.pixelSize: win.textSize
+                                placeholderText: qsTr("Write a message…")
+                                placeholderTextColor: win.quiet
                                 Accessible.name: win.splitOpen ? qsTr("Message to %1").arg(backend.chatTitle) : qsTr("Message")
                                 color: theme.foreground
                                 selectByMouse: true
@@ -2171,14 +2360,17 @@ ApplicationWindow {
 
                         Action {
                             objectName: "sendButton"
-                            Layout.preferredHeight: 41
-                            Layout.preferredWidth: 41
+                            Layout.preferredHeight: 36
+                            Layout.preferredWidth: composerCard.expanded ? 36 : 0
+                            Behavior on Layout.preferredWidth { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                             Layout.alignment: Qt.AlignBottom
+                            Layout.bottomMargin: 1
+                            visible: Layout.preferredWidth > 0
                             filled: true
                             round: true
                             text: "↑"
                             description: qsTr("Send")
-                            iconSize: win.textSize + 7
+                            iconSize: win.textSize + 6
                             enabled: composer.text.trim() !== ""
                             onClicked: win.sendDraft()
                         }
@@ -2883,6 +3075,8 @@ ApplicationWindow {
               run: () => backend.dismissReply(backend.chatId) },
             { label: win.splitOpen ? qsTr("Close split view") : qsTr("Split view"), key: "Ctrl+D",
               when: win.inChat, run: () => win.toggleSplit() },
+            { label: qsTr("Swap split view panes"), key: "Ctrl+Shift+D", when: win.inChat && win.splitOpen,
+              run: () => win.swapPanes() },
             { label: qsTr("Edit contact alias"), key: "F2", when: editAliasButton.visible, run: () => aliasDialog.edit() },
             { label: qsTr("Toggle timestamps"), key: "Ctrl+T", when: true,
               run: () => win.showTimestamps = !win.showTimestamps },
@@ -3148,6 +3342,8 @@ ApplicationWindow {
                     { key: "Ctrl++ / −", label: qsTr("Text size") },
                     { key: "Ctrl+0", label: qsTr("Reset text size") },
                     { key: "Ctrl+D", label: qsTr("Split view") },
+                    { key: "Ctrl+1 / 2", label: qsTr("Go to the first or second pane") },
+                    { key: "Ctrl+Shift+D", label: qsTr("Swap split view panes") },
                     { key: "Ctrl+R", label: qsTr("Toggle reactions") },
                     { key: "Ctrl+Shift+A", label: qsTr("Toggle avatars") },
                     { key: "Ctrl+Shift+R", label: qsTr("Refresh") },
