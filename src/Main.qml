@@ -31,6 +31,7 @@ ApplicationWindow {
     readonly property color divider: blend(theme.foreground, 0.15)
     readonly property color raised: blend(theme.foreground, 0.065)
     readonly property color hovered: blend(theme.foreground, 0.105)
+    readonly property color selectedFill: blend(theme.foreground, 0.15)
     readonly property color tint: blend(theme.accent, 0.18)
     readonly property var panes: backend.panes
     readonly property bool splitOpen: panes.length > 1
@@ -1009,12 +1010,12 @@ ApplicationWindow {
 
         background: Rectangle {
             radius: win.rounded ? height / 2 : 0
-            color: chip.selected ? win.tint
+            color: chip.selected ? win.selectedFill
                    : chip.accented ? win.blend(theme.accent, chip.hovered ? 0.16 : 0.08)
-                   : chip.hovered ? win.hovered : "transparent"
-            border.width: 1
-            border.color: chip.selected || chip.activeFocus ? theme.accent
-                          : chip.accented ? win.blend(theme.accent, 0.5) : win.divider
+                   : chip.hovered ? win.hovered : win.raised
+            // Only Tab focus and accented chips get a frame; selection is the lighter fill.
+            border.width: chip.activeFocus || chip.accented ? 1 : 0
+            border.color: chip.activeFocus ? win.quiet : win.blend(theme.accent, 0.5)
         }
 
         contentItem: Ink {
@@ -1882,10 +1883,8 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     anchors.topMargin: chatRow.headingHeight
                                     radius: Math.min(theme.radius, 10)
-                                    color: chatRow.ListView.isCurrentItem ? win.raised
+                                    color: chatRow.ListView.isCurrentItem ? win.selectedFill
                                            : chatRow.hovered ? win.hovered : "transparent"
-                                    border.width: chatRow.activeFocus ? 1 : 0
-                                    border.color: theme.accent
                                 }
                             }
                             contentItem: RowLayout {
