@@ -3407,6 +3407,7 @@ ApplicationWindow {
         property bool saveFailed: false
         anchors.centerIn: Overlay.overlay
         width: Math.min(win.width - 28, 327)
+        height: Math.min(implicitHeight, win.height - 28)
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -3455,42 +3456,110 @@ ApplicationWindow {
             radius: theme.radius
         }
 
-        contentItem: ColumnLayout {
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-            spacing: 10
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Ink {
-                    Layout.fillWidth: true
-                    text: qsTr("Settings")
-                    font.pixelSize: win.textSize + 3
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                }
-
-                Action {
-                    id: closeSettings
-                    objectName: "closeSettingsButton"
-                    text: "×"
-                    description: qsTr("Close")
-                    iconSize: win.textSize + 6
-                    onClicked: settingsDialog.close()
-                }
-            }
+        // Scrolls when the window is too short to show every setting.
+        contentItem: Flickable {
+            id: settingsScroll
+            clip: true
+            implicitHeight: settingsColumn.implicitHeight
+            contentWidth: width
+            contentHeight: settingsColumn.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
             ColumnLayout {
-                objectName: "aliasSettings"
-                visible: settingsDialog.showsAlias
-                Layout.fillWidth: true
-                spacing: 6
+                id: settingsColumn
+                width: settingsScroll.width
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
+                spacing: 10
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Ink {
+                        Layout.fillWidth: true
+                        text: qsTr("Settings")
+                        font.pixelSize: win.textSize + 3
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+
+                    Action {
+                        id: closeSettings
+                        objectName: "closeSettingsButton"
+                        text: "×"
+                        description: qsTr("Close")
+                        iconSize: win.textSize + 6
+                        onClicked: settingsDialog.close()
+                    }
+                }
+
+                ColumnLayout {
+                    objectName: "aliasSettings"
+                    visible: settingsDialog.showsAlias
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Ink {
+                        Layout.fillWidth: true
+                        text: qsTr("Contact alias")
+                        color: win.quiet
+                        font.pixelSize: Math.max(10, win.textSize - 2)
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        Field {
+                            id: aliasField
+                            objectName: "contactAliasField"
+                            Layout.fillWidth: true
+                            maximumLength: 100
+                            placeholderText: qsTr("Alias")
+                            Accessible.name: placeholderText
+                            onTextEdited: settingsDialog.saveFailed = false
+                            onAccepted: if (saveAlias.enabled) settingsDialog.save(text)
+                        }
+
+                        Action {
+                            id: saveAlias
+                            objectName: "saveAliasButton"
+                            text: qsTr("Save")
+                            filled: true
+                            enabled: settingsDialog.hadAlias || aliasField.text.trim() !== ""
+                            onClicked: settingsDialog.save(aliasField.text)
+                        }
+                    }
+
+                    Ink {
+                        Layout.fillWidth: true
+                        visible: settingsDialog.saveFailed
+                        text: qsTr("Could not save the alias.")
+                        wrapMode: Text.Wrap
+                    }
+
+                    Action {
+                        objectName: "removeAliasButton"
+                        visible: settingsDialog.hadAlias
+                        text: qsTr("Remove alias")
+                        onClicked: settingsDialog.save("")
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        Layout.preferredHeight: 1
+                        color: win.divider
+                    }
+                }
 
                 Ink {
                     Layout.fillWidth: true
-                    text: qsTr("Contact alias")
+                    text: qsTr("Connection")
                     color: win.quiet
                     font.pixelSize: Math.max(10, win.textSize - 2)
                     font.weight: Font.DemiBold
@@ -3499,96 +3568,41 @@ ApplicationWindow {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: 8
 
-                    Field {
-                        id: aliasField
-                        objectName: "contactAliasField"
+                    LiveDot {
+                        objectName: "liveStatus"
+                        Layout.preferredWidth: 8
+                        Layout.preferredHeight: 8
+                        Layout.leftMargin: 2
+                    }
+
+                    Ink {
                         Layout.fillWidth: true
-                        maximumLength: 100
-                        placeholderText: qsTr("Alias")
-                        Accessible.name: placeholderText
-                        onTextEdited: settingsDialog.saveFailed = false
-                        onAccepted: if (saveAlias.enabled) settingsDialog.save(text)
+                        text: backend.live ? qsTr("Live") : qsTr("Live updates unavailable")
+                        elide: Text.ElideRight
                     }
-
-                    Action {
-                        id: saveAlias
-                        objectName: "saveAliasButton"
-                        text: qsTr("Save")
-                        filled: true
-                        enabled: settingsDialog.hadAlias || aliasField.text.trim() !== ""
-                        onClicked: settingsDialog.save(aliasField.text)
-                    }
-                }
-
-                Ink {
-                    Layout.fillWidth: true
-                    visible: settingsDialog.saveFailed
-                    text: qsTr("Could not save the alias.")
-                    wrapMode: Text.Wrap
                 }
 
                 Action {
-                    objectName: "removeAliasButton"
-                    visible: settingsDialog.hadAlias
-                    text: qsTr("Remove alias")
-                    onClicked: settingsDialog.save("")
-                }
-
-                Rectangle {
+                    objectName: "connectionSettingsButton"
                     Layout.fillWidth: true
-                    Layout.topMargin: 4
-                    Layout.preferredHeight: 1
-                    color: win.divider
-                }
-            }
-
-            Ink {
-                Layout.fillWidth: true
-                text: qsTr("Connection")
-                color: win.quiet
-                font.pixelSize: Math.max(10, win.textSize - 2)
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                LiveDot {
-                    objectName: "liveStatus"
-                    Layout.preferredWidth: 8
-                    Layout.preferredHeight: 8
-                    Layout.leftMargin: 2
+                    enabled: !backend.sending
+                    text: qsTr("Connection settings")
+                    onClicked: settingsDialog.openFrom(() => connectionDialog.openProvider(false))
                 }
 
-                Ink {
+                Action {
                     Layout.fillWidth: true
-                    text: backend.live ? qsTr("Live") : qsTr("Live updates unavailable")
-                    elide: Text.ElideRight
+                    text: qsTr("Mention names")
+                    onClicked: settingsDialog.openFrom(() => mentionDialog.edit())
                 }
-            }
 
-            Action {
-                objectName: "connectionSettingsButton"
-                Layout.fillWidth: true
-                enabled: !backend.sending
-                text: qsTr("Connection settings")
-                onClicked: settingsDialog.openFrom(() => connectionDialog.openProvider(false))
-            }
-
-            Action {
-                Layout.fillWidth: true
-                text: qsTr("Mention names")
-                onClicked: settingsDialog.openFrom(() => mentionDialog.edit())
-            }
-
-            Action {
-                Layout.fillWidth: true
-                text: qsTr("Keyboard shortcuts")
-                onClicked: settingsDialog.openFrom(() => help.open())
+                Action {
+                    Layout.fillWidth: true
+                    text: qsTr("Keyboard shortcuts")
+                    onClicked: settingsDialog.openFrom(() => help.open())
+                }
             }
         }
     }
