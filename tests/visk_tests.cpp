@@ -542,6 +542,22 @@ private slots:
         QVERIFY(Backend().showAvatars());
     }
 
+    void backendRemembersTextZoomWithinBounds() {
+        Backend first;
+        QCOMPARE(first.textZoom(), 0);
+        QSignalSpy changed(&first, &Backend::textZoomChanged);
+        first.setTextZoom(3);
+        first.setTextZoom(3);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(Backend().textZoom(), 3);
+        first.setTextZoom(100);
+        QCOMPARE(first.textZoom(), Backend::maxTextZoom);
+        first.setTextZoom(-100);
+        QCOMPARE(Backend().textZoom(), Backend::minTextZoom);
+        first.setTextZoom(0);
+        QCOMPARE(Backend().textZoom(), 0);
+    }
+
     void backendMarksEveryChatRead() {
         BlueBubblesFixture server;
         const QString other = "iMessage;-;unread@example.invalid";

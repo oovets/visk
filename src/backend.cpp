@@ -428,6 +428,7 @@ Backend::Backend(QObject *parent, const QString &telegramProgram)
         QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
         settings.setFallbacksEnabled(false);
         m_showAvatars = settings.value("showAvatars", true).toBool();
+        m_textZoom = std::clamp(settings.value("textZoom", 0).toInt(), minTextZoom, maxTextZoom);
         m_dismissedReplies = settings.value("dismissedReplies").toMap();
         m_mentionNames = cleanMentionNames(settings.value("mentionNames").toStringList());
         m_mentionPattern = mentionPattern(m_mentionNames);
@@ -2266,6 +2267,17 @@ void Backend::setShowAvatars(bool show) {
     settings.setFallbacksEnabled(false);
     settings.setValue("showAvatars", show);
     emit showAvatarsChanged();
+}
+
+void Backend::setTextZoom(int zoom) {
+    zoom = std::clamp(zoom, minTextZoom, maxTextZoom);
+    if (zoom == m_textZoom)
+        return;
+    m_textZoom = zoom;
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    settings.setValue("textZoom", zoom);
+    emit textZoomChanged();
 }
 
 void Backend::setMentionNames(const QStringList &names) {
