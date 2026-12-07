@@ -540,14 +540,16 @@ ApplicationWindow {
         enabled: !win.popupOpen
         onActivated: backend.showAvatars = !backend.showAvatars
     }
+    // Spelled out rather than StandardKey, which already holds Ctrl+- and would
+    // register it twice, so Qt reports it as ambiguous and never activates it.
     // Ctrl+= covers layouts where + needs Shift; on macOS Ctrl here is Cmd.
     Shortcut {
-        sequences: [StandardKey.ZoomIn, "Ctrl+="]
+        sequences: ["Ctrl++", "Ctrl+="]
         enabled: !win.popupOpen
         onActivated: backend.textZoom += 1
     }
     Shortcut {
-        sequences: [StandardKey.ZoomOut, "Ctrl+-"]
+        sequence: "Ctrl+-"
         enabled: !win.popupOpen
         onActivated: backend.textZoom -= 1
     }

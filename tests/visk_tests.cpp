@@ -1972,6 +1972,18 @@ private slots:
         QTest::keyClick(window, Qt::Key_Down, resizeModifiers);
         QTRY_COMPARE(window->size(), initialSize);
         QCOMPARE(list->property("currentIndex").toInt(), selectedChat);
+        backend.setTextZoom(0);
+        const auto baseTextSize = window->property("textSize").toInt();
+        QTest::keyClick(window, Qt::Key_Plus, Qt::ControlModifier);
+        QTRY_COMPARE(backend.textZoom(), 1);
+        QTest::keyClick(window, Qt::Key_Equal, Qt::ControlModifier);
+        QTRY_COMPARE(backend.textZoom(), 2);
+        QCOMPARE(window->property("textSize").toInt(), baseTextSize + 2);
+        QTest::keyClick(window, Qt::Key_Minus, Qt::ControlModifier);
+        QTRY_COMPARE(backend.textZoom(), 1);
+        QTest::keyClick(window, Qt::Key_0, Qt::ControlModifier);
+        QTRY_COMPARE(backend.textZoom(), 0);
+        QCOMPARE(window->property("textSize").toInt(), baseTextSize);
         QVERIFY(list->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_VERIFY(list->property("currentIndex").toInt() != selectedChat);
