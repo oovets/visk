@@ -32,7 +32,6 @@ ApplicationWindow {
     readonly property color raised: blend(theme.foreground, 0.065)
     readonly property color hovered: blend(theme.foreground, 0.105)
     readonly property color selectedFill: blend(theme.foreground, 0.15)
-    readonly property color tint: blend(theme.accent, 0.18)
     readonly property var panes: backend.panes
     readonly property bool splitOpen: panes.length > 1
     readonly property bool inChat: backend.chatId !== "" && !setupVisible && !choosingSplit
@@ -1274,7 +1273,7 @@ ApplicationWindow {
                         x: messageRow.senderRight ? messageBody.width - width : 0
                         implicitHeight: bubbleContent.implicitHeight + 17
                         // A message that names you is outlined in the accent.
-                        color: messageRow.outgoing ? win.tint
+                        color: messageRow.outgoing ? win.selectedFill
                                : messageRow.modelData.mentionsMe ? win.blend(theme.accent, 0.12) : win.raised
                         border.width: messageRow.modelData.mentionsMe ? 1 : 0
                         border.color: theme.accent
