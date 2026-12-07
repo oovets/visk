@@ -1958,6 +1958,10 @@ private slots:
         auto *list = item(window->contentItem(), "chatList");
         QTRY_VERIFY(list && list->isVisible() && list->hasActiveFocus() && !search->isVisible());
         QTRY_VERIFY(list->property("currentItem").value<QQuickItem *>());
+        // Shortcuts only reach the active window. After the setup above, macOS
+        // can briefly leave it inactive, and the resize keys then do nothing.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
         const auto initialSize = window->size();
         const QSize resizeStep(36, 48);
 #ifdef Q_OS_MACOS
@@ -2048,8 +2052,8 @@ private slots:
         QCOMPARE(bubble->property("radius").toReal(), 8.0);
 
         const auto originalTitle = backend.chatTitle();
-        auto *aliasDialog = window->findChild<QObject *>("aliasDialog");
-        const auto *aliasButton = item(window->contentItem(), "editAliasButton", true);
+        auto *aliasDialog = window->findChild<QObject *>("settingsDialog");
+        const auto *aliasButton = item(window->contentItem(), "settingsButton", true);
         QVERIFY(aliasDialog && aliasButton);
         QTest::keyClick(window, Qt::Key_F2);
         QTRY_VERIFY(aliasDialog->property("opened").toBool());
