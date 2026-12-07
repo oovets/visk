@@ -26,7 +26,7 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.locale(translator.language).textDirection === Qt.RightToLeft
-    readonly property int textSize: theme.textSize
+    readonly property int textSize: Math.max(8, theme.textSize + backend.textZoom)
     readonly property color quiet: blend(theme.foreground, 0.69)
     readonly property color divider: blend(theme.foreground, 0.15)
     readonly property color raised: blend(theme.foreground, 0.065)
@@ -540,6 +540,20 @@ ApplicationWindow {
         enabled: !win.popupOpen
         onActivated: backend.showAvatars = !backend.showAvatars
     }
+    // Spelled out rather than StandardKey, which already holds Ctrl+- and would
+    // register it twice, so Qt reports it as ambiguous and never activates it.
+    // Ctrl+= covers layouts where + needs Shift; on macOS Ctrl here is Cmd.
+    Shortcut {
+        sequences: ["Ctrl++", "Ctrl+="]
+        enabled: !win.popupOpen
+        onActivated: backend.textZoom += 1
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        enabled: !win.popupOpen
+        onActivated: backend.textZoom -= 1
+    }
+    Shortcut { sequence: "Ctrl+0"; enabled: !win.popupOpen; onActivated: backend.textZoom = 0 }
     Shortcut { sequence: win.resizeModifiers + "Up"; enabled: !win.popupOpen; onActivated: win.resizeWindow(1) }
     Shortcut { sequence: win.resizeModifiers + "Down"; enabled: !win.popupOpen; onActivated: win.resizeWindow(-1) }
     Shortcut {
@@ -2890,6 +2904,9 @@ ApplicationWindow {
             { label: backend.showAvatars ? qsTr("Hide avatars") : qsTr("Show avatars"), key: "Ctrl+Shift+A",
               when: true, run: () => backend.showAvatars = !backend.showAvatars },
             { label: qsTr("Refresh"), key: "Ctrl+Shift+R", when: true, run: () => backend.refresh() },
+            { label: qsTr("Larger text"), key: "Ctrl++", when: backend.textZoom < 12, run: () => backend.textZoom += 1 },
+            { label: qsTr("Smaller text"), key: "Ctrl+−", when: backend.textZoom > -4, run: () => backend.textZoom -= 1 },
+            { label: qsTr("Reset text size"), key: "Ctrl+0", when: backend.textZoom !== 0, run: () => backend.textZoom = 0 },
             { label: qsTr("Connection settings"), when: !backend.sending, run: () => connectionDialog.openProvider(false) },
             { label: qsTr("Keyboard shortcuts"), key: "F1", when: true, run: () => help.open() },
             { label: qsTr("Mention names"), when: true, run: () => mentionDialog.edit() }
@@ -3141,6 +3158,8 @@ ApplicationWindow {
                     { key: "Ctrl+F", label: qsTr("Find a conversation") },
                     { key: "F2", label: qsTr("Edit contact alias") },
                     { key: win.resizeModifiers + "↑ / ↓", label: qsTr("Resize window") },
+                    { key: "Ctrl++ / −", label: qsTr("Text size") },
+                    { key: "Ctrl+0", label: qsTr("Reset text size") },
                     { key: "Ctrl+D", label: qsTr("Split view") },
                     { key: "Ctrl+R", label: qsTr("Toggle reactions") },
                     { key: "Ctrl+Shift+A", label: qsTr("Toggle avatars") },

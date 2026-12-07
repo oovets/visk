@@ -40,6 +40,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool live READ live NOTIFY liveChanged)
     // Whether conversations show avatars; kept between runs.
     Q_PROPERTY(bool showAvatars READ showAvatars WRITE setShowAvatars NOTIFY showAvatarsChanged)
+    Q_PROPERTY(int textZoom READ textZoom WRITE setTextZoom NOTIFY textZoomChanged)
     // Your names or nicknames; a message naming one, with or without @, is a mention. Kept between runs.
     Q_PROPERTY(QStringList mentionNames READ mentionNames WRITE setMentionNames NOTIFY mentionNamesChanged)
 
@@ -65,6 +66,11 @@ public:
     bool live() const;
     bool showAvatars() const { return m_showAvatars; }
     void setShowAvatars(bool show);
+    // Steps added to the theme's text size with Ctrl/Cmd + and -, kept between runs.
+    int textZoom() const { return m_textZoom; }
+    void setTextZoom(int zoom);
+    static constexpr int minTextZoom = -4;
+    static constexpr int maxTextZoom = 12;
     QStringList mentionNames() const { return m_mentionNames; }
     void setMentionNames(const QStringList &names);
     bool mentionsMe(const QString &text) const;
@@ -114,6 +120,7 @@ signals:
     void telegramChanged();
     void liveChanged();
     void showAvatarsChanged();
+    void textZoomChanged();
     void mentionNamesChanged();
     void sendFailed(const QString &chatId, const QString &text, const QVariantMap &reply);
     void incomingNotification(const QString &chatId, const QString &title, const QString &body);
@@ -275,6 +282,7 @@ private:
     bool m_feedOpened = false;
     bool m_live = false;
     bool m_showAvatars = true;
+    int m_textZoom = 0;
     QStringList m_mentionNames;
     QRegularExpression m_mentionPattern;
     QSet<QString> m_mentionedChats; // unread chats with a message that mentions you
