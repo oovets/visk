@@ -1607,20 +1607,7 @@ ApplicationWindow {
                           : win.catchingUp ? qsTr("Catch up")
                           : win.inChat && !win.splitOpen ? backend.chatTitle : ""
                     font.weight: Font.DemiBold
-                    font.pixelSize: win.textSize + 2
-                    elide: Text.ElideRight
-                }
-
-                Ink {
-                    Layout.fillWidth: true
-                    visible: win.inChat && !win.splitOpen
-                    text: {
-                        const chat = backend.chats.find(row => row.id === backend.chatId)
-                        return chat ? win.networkName(chat)
-                                    : backend.chatId.startsWith("tg:") ? qsTr("Telegram") : qsTr("iMessage")
-                    }
-                    color: win.quiet
-                    font.pixelSize: Math.max(10, win.textSize - 2)
+                    font.pixelSize: win.textSize + 1
                     elide: Text.ElideRight
                 }
             }
