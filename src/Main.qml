@@ -1089,11 +1089,16 @@ ApplicationWindow {
             pane.displayedRevision = revision
             pane.displayedMessages = (pane.paneData.messages || []).slice().reverse()
             if (changedChat && messageList)
-                messageList.positionViewAtBeginning()
+                messageList.showNewest()
         }
 
         onPaneDataChanged: updateMessages()
         Component.onCompleted: updateMessages()
+        // Switching to a pane shows its newest message, clear of the composer.
+        onActiveChanged: {
+            if (active)
+                Qt.callLater(messageList.showNewest)
+        }
 
         AbstractButton {
             id: paneHeader
@@ -1159,13 +1164,26 @@ ApplicationWindow {
             opacity: win.splitOpen && !pane.active ? 0.8 : 1
             Behavior on opacity { NumberAnimation { duration: 180 } }
 
-            // Whether the newest message was in view before the margin changed;
-            // if so it stays in view as the composer grows or moves.
+            // Whether the newest message should stay in view, above the composer,
+            // as the composer grows, shrinks or moves here. Only scrolling by hand
+            // changes it: the view itself shifts when its margin changes.
             property bool followsNewest: true
-            onContentYChanged: followsNewest = atYEnd
+            onMovementEnded: followsNewest = atYEnd
             onBottomMarginChanged: {
                 if (followsNewest)
-                    positionViewAtBeginning()
+                    scrollToNewest()
+            }
+
+            // positionViewAtBeginning() leaves out bottomMargin in a list that runs
+            // bottom to top, which would put the newest message under the composer.
+            function scrollToNewest() {
+                positionViewAtBeginning()
+                contentY = originY + contentHeight + bottomMargin - height
+            }
+
+            function showNewest() {
+                followsNewest = true
+                scrollToNewest()
             }
 
             TapHandler {
@@ -2046,7 +2064,25 @@ ApplicationWindow {
                 // Fades the second pane and the divider in. The panes take their
                 // places at once, so what you click is where it is drawn.
                 property real splitProgress: win.splitOpen ? 1 : 0
-                readonly property real firstExtent: Math.round(win.splitOpen ? extent * ratio : extent)
+                readonly property real paneHeaderHeight: Math.max(26, win.textSize + 10)
+                // The least a pane needs: stacked, its header, the composer at its
+                // tallest (a reply, the recipient and three lines) and a little of
+                // the conversation; side by side, a readable width. Fixed per text
+                // size, so the split doesn't shift while you type.
+                readonly property real minimumPane: {
+                    if (sideBySide)
+                        return 260
+                    const line = Math.ceil(win.textSize * 1.4)
+                    const composerTallest = (line * 3 + 18) + (win.textSize + 6) + 2 * line + 44
+                    return paneHeaderHeight + composerTallest + 48
+                }
+                readonly property real firstExtent: {
+                    if (!win.splitOpen)
+                        return extent
+                    if (extent < 2 * minimumPane)
+                        return Math.round(extent / 2)
+                    return Math.round(Math.min(extent - minimumPane, Math.max(minimumPane, extent * ratio)))
+                }
                 readonly property int activeIndex: win.splitOpen && win.panes.length > 1
                                                    && win.panes[1].id === backend.chatId ? 1 : 0
                 readonly property real composerReserve: composerCard.height + 2 * composerCard.gap
@@ -2056,7 +2092,8 @@ ApplicationWindow {
                 function composerBox(index) {
                     const pane = index === 1 ? secondPane : firstPane
                     const gap = composerCard.gap
-                    return Qt.rect(pane.x + gap, pane.y + pane.height - composerCard.height - gap,
+                    const top = pane.y + (win.splitOpen ? conversationArea.paneHeaderHeight : 0)
+                    return Qt.rect(pane.x + gap, Math.max(top, pane.y + pane.height - composerCard.height - gap),
                                    Math.max(0, pane.width - 2 * gap), composerCard.height)
                 }
 
@@ -2172,7 +2209,9 @@ ApplicationWindow {
                     readonly property var pane: conversationArea.activeIndex === 1 ? secondPane : firstPane
                     z: 4
                     x: pane.x + gap
-                    y: pane.y + pane.height - height - gap
+                    // Never above the pane's own header, however small the pane.
+                    y: Math.max(pane.y + (win.splitOpen ? conversationArea.paneHeaderHeight : 0),
+                                pane.y + pane.height - height - gap)
                     width: Math.max(0, pane.width - 2 * gap)
                     expanded: composer.activeFocus || composer.text !== "" || Boolean(win.activeReply.id)
                     solid: composer.activeFocus || composer.text !== ""

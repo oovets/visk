@@ -16,6 +16,7 @@ Item {
 
     // Where the pointer has dragged the line to, in the parent's coordinates.
     signal moved(real position)
+    // The end of a drag that moved the line.
     signal released()
     signal reset()
 
@@ -47,13 +48,22 @@ Item {
         hoverEnabled: true
         preventStealing: true
         cursorShape: divider.stacked ? Qt.SizeVerCursor : Qt.SizeHorCursor
+        // Whether this press moved the line. A click, or either half of a
+        // double click, saves nothing, so a reset isn't overwritten by the
+        // second release while the line is still easing to the middle.
+        property bool dragged: false
+        onPressed: dragged = false
         onPositionChanged: function(mouse) {
             if (!pressed)
                 return
+            dragged = true
             const point = mapToItem(divider.parent, mouse.x, mouse.y)
             divider.moved(divider.stacked ? point.y : point.x)
         }
-        onReleased: divider.released()
+        onReleased: {
+            if (dragged)
+                divider.released()
+        }
         onDoubleClicked: divider.reset()
     }
 }
