@@ -94,6 +94,10 @@ public:
     Q_INVOKABLE bool setContactAlias(const QString &chatId, const QString &alias);
     Q_INVOKABLE bool openSplit(const QString &id);
     Q_INVOKABLE void closeSplit();
+    Q_INVOKABLE void swapPanes();
+    // How much of split view the first pane takes, kept per layout ("stacked" or "sideBySide").
+    Q_INVOKABLE double splitRatio(const QString &layout) const;
+    Q_INVOKABLE void setSplitRatio(const QString &layout, double ratio);
     Q_INVOKABLE void setConversationsVisible(bool visible);
     Q_INVOKABLE void closeChat();
     Q_INVOKABLE void refresh();

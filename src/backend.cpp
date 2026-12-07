@@ -761,6 +761,29 @@ bool Backend::openSplit(const QString &id) {
     return true;
 }
 
+void Backend::swapPanes() {
+    if (m_paneOrder.size() != 2)
+        return;
+    m_paneOrder.swapItemsAt(0, 1);
+    emit panesChanged();
+}
+
+double Backend::splitRatio(const QString &layout) const {
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    bool valid = false;
+    const double ratio = settings.value("splitRatio/" + layout).toDouble(&valid);
+    return valid && ratio >= 0.2 && ratio <= 0.8 ? ratio : 0.5;
+}
+
+void Backend::setSplitRatio(const QString &layout, double ratio) {
+    if (layout.isEmpty() || !(ratio >= 0.2 && ratio <= 0.8))
+        return;
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, "visk", "visk");
+    settings.setFallbacksEnabled(false);
+    settings.setValue("splitRatio/" + layout, ratio);
+}
+
 void Backend::addPane(const QString &id, qsizetype slot) {
     const auto chat = m_chatData.constFind(id);
     Pane pane;
