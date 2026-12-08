@@ -23,7 +23,29 @@ Item {
     // A press on the card around its content, for focusing the text field.
     signal backgroundPressed()
 
-    implicitHeight: column.implicitHeight + 2 * padding
+    // The column's height, summed from its children by bindings rather than
+    // from the layout's implicitHeight, which only updates on a polish pass.
+    // Keeps the card at its final height the moment content appears or
+    // disappears, so content is where it is clicked in the same frame.
+    readonly property real contentImplicitHeight: {
+        var total = 0
+        var visibleCount = 0
+        for (var i = 0; i < column.children.length; ++i) {
+            var child = column.children[i]
+            if (!child.visible)
+                continue
+            var margins = 0
+            if (child.Layout)
+                margins += child.Layout.topMargin + child.Layout.bottomMargin
+            total += child.implicitHeight + margins
+            ++visibleCount
+        }
+        if (visibleCount > 1)
+            total += (visibleCount - 1) * column.spacing
+        return total
+    }
+
+    implicitHeight: contentImplicitHeight + 2 * padding
     height: implicitHeight
 
     // The card takes its new size at once, so its content is where it is
@@ -59,5 +81,9 @@ Item {
         anchors.bottom: parent.bottom
         anchors.margins: card.padding
         spacing: 6
+        // Binding-driven height (same sum as the card's), so the column sits
+        // at its final spot the moment content appears or disappears; its
+        // own implicitHeight only updates on a polish pass.
+        height: card.contentImplicitHeight
     }
 }

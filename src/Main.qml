@@ -2189,6 +2189,7 @@ ApplicationWindow {
 
                     // Who the message goes to, when split view leaves room for doubt.
                     RowLayout {
+                        id: recipientRow
                         objectName: "composerRecipient"
                         visible: win.splitOpen && composerCard.expanded
                         Layout.fillWidth: true
@@ -2215,29 +2216,51 @@ ApplicationWindow {
                         }
                     }
 
-                    RowLayout {
+                    // Reply preview. Plain Item with anchors rather than a
+                    // RowLayout: the cancel button's position is then set by
+                    // bindings, not by a layout pass, so it is already at its
+                    // final spot the moment the preview appears (it can be
+                    // clicked immediately, before any polish run).
+                    Item {
                         objectName: "replyDraftPreview"
                         visible: Boolean(win.activeReply.id)
                         Layout.fillWidth: true
                         Layout.leftMargin: win.rounded ? 10 : 6
                         Layout.rightMargin: 2
-                        spacing: 7
+                        // Binding-driven geometry, mirroring what the
+                        // ColumnLayout assigns on its next polish, so the
+                        // row (and the card height, which follows its
+                        // implicit height) is already final in this frame.
+                        x: win.rounded ? 10 : 6
+                        // 6 is the column spacing in FloatingComposer.
+                        y: recipientRow.visible ? recipientRow.y + recipientRow.height + 6 : 0
+                        width: composerCard.width - 2 * composerCard.padding - (win.rounded ? 10 : 6) - 2
+                        implicitHeight: Math.max(26, replySenderText.implicitHeight + replyDraftText.implicitHeight)
+                        height: implicitHeight
 
                         Rectangle {
-                            Layout.fillHeight: true
-                            Layout.topMargin: 3
-                            Layout.bottomMargin: 3
-                            Layout.preferredWidth: 2
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.topMargin: 3
+                            anchors.bottomMargin: 3
+                            width: 2
                             radius: 1
                             color: win.divider
                         }
 
-                        ColumnLayout {
-                            Layout.fillWidth: true
+                        Column {
+                            id: replyTextColumn
+                            anchors.left: parent.left
+                            anchors.leftMargin: 9
+                            anchors.right: cancelReplyButton.left
+                            anchors.rightMargin: 7
+                            anchors.verticalCenter: parent.verticalCenter
                             spacing: 0
 
                             Ink {
-                                Layout.fillWidth: true
+                                id: replySenderText
+                                width: parent.width
                                 text: win.activeReply.sender
                                       ? qsTr("Replying to %1").arg(win.activeReply.sender) : qsTr("Reply")
                                 color: win.quiet
@@ -2247,8 +2270,9 @@ ApplicationWindow {
                             }
 
                             Ink {
+                                id: replyDraftText
                                 objectName: "replyDraftText"
-                                Layout.fillWidth: true
+                                width: parent.width
                                 text: win.activeReply.text || ""
                                 color: win.quiet
                                 font.pixelSize: Math.max(10, win.textSize - 2)
@@ -2257,9 +2281,12 @@ ApplicationWindow {
                         }
 
                         Action {
+                            id: cancelReplyButton
                             objectName: "cancelReplyButton"
-                            Layout.preferredWidth: 27
-                            Layout.preferredHeight: 26
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 27
+                            height: 26
                             text: "×"
                             description: qsTr("Cancel reply")
                             onClicked: win.cancelReply()
