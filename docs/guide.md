@@ -7,10 +7,10 @@
 ### Arch Linux and Omarchy
 
 Download the x86-64 package from [GitHub Releases](https://github.com/oovets/visk/releases/latest).
-For Visk 0.3.0, run this from your downloads directory.
+For Visk 0.4.0, run this from your downloads directory.
 
 ```sh
-sudo pacman -U ./visk-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./visk-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 Open **Visk** from your app launcher or run `visk`.
