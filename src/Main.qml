@@ -1205,8 +1205,17 @@ ApplicationWindow {
                 readonly property string styledBody: modelData.styledText || ""
                 readonly property var reply: modelData.reply || ({})
                 readonly property bool canReply: modelData.canReply === true
-                readonly property int replyGutter: replyButton.width + 6
-                readonly property real bubbleWidthLimit: Math.min(width * 0.86, width - replyGutter)
+                readonly property bool canCopy: (modelData.text || "") !== ""
+                // Room beside the bubble for its Reply and Copy buttons.
+                readonly property int actionGutter: replyButton.width + 6
+                                                    + (canCopy && canReply ? copyButton.width + 2 : 0)
+                readonly property real bubbleWidthLimit: Math.min(width * 0.86, width - actionGutter)
+                // The buttons stay beside the part of a tall bubble that is in view.
+                readonly property real actionY: {
+                    const top = messageBody.y + bubbleBlock.y + messageBubble.y
+                    const viewTop = messageList.contentY - y + 2
+                    return Math.max(top, Math.min(viewTop, top + messageBubble.height - replyButton.height))
+                }
                 // The list runs newest first: the message before this one is the next row.
                 readonly property var previous: pane.displayedMessages[index + 1] || null
                 readonly property var following: index > 0 ? pane.displayedMessages[index - 1] : null
@@ -1532,7 +1541,7 @@ ApplicationWindow {
                     height: 26
                     x: messageBody.x + messageBubble.x
                         + (messageRow.senderRight ? -width - 3 : messageBubble.width + 3)
-                    y: messageBody.y + bubbleBlock.y + messageBubble.y
+                    y: messageRow.actionY
                     opacity: rowHover.hovered || hovered || activeFocus ? 1 : 0
                     text: win.rightToLeft ? "↪" : "↩"
                     description: qsTr("Reply")
@@ -1540,6 +1549,49 @@ ApplicationWindow {
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
                     onClicked: win.startReply(pane.chatId, pane.paneData.title || "", messageRow.modelData)
+                }
+
+                // Copies the message's text; a check mark shows it worked.
+                Action {
+                    id: copyButton
+                    objectName: "messageCopyButton"
+                    property bool copied: false
+                    visible: messageRow.canCopy
+                    width: 27
+                    height: 26
+                    readonly property real offset: replyButton.visible ? replyButton.width + 2 : 0
+                    x: messageBody.x + messageBubble.x
+                        + (messageRow.senderRight ? -width - 3 - offset : messageBubble.width + 3 + offset)
+                    y: messageRow.actionY
+                    opacity: rowHover.hovered || hovered || activeFocus || copied ? 1 : 0
+                    description: copied ? qsTr("Copied") : qsTr("Copy text")
+                    // Tab reaches it; a click leaves the focus where it was, in the composer.
+                    focusPolicy: Qt.TabFocus
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: {
+                        backend.copyText(messageRow.modelData.text || "")
+                        copied = true
+                        copiedTimer.restart()
+                    }
+
+                    contentItem: Item {
+                        implicitWidth: 14
+                        implicitHeight: 14
+
+                        CopyIcon {
+                            anchors.centerIn: parent
+                            size: 13
+                            done: copyButton.copied
+                            color: copyButton.copied ? theme.accent : theme.foreground
+                        }
+                    }
+
+                    Timer {
+                        id: copiedTimer
+                        interval: 1500
+                        onTriggered: copyButton.copied = false
+                    }
                 }
             }
 

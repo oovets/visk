@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QBuffer>
+#include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -2375,6 +2376,42 @@ private slots:
         const auto *outgoingBubble = item(outgoingArrow->parentItem(), "messageBubble", true);
         QVERIFY(outgoingBubble);
         QVERIFY(outgoingArrow->mapToScene({outgoingArrow->width(), 0}).x() < outgoingBubble->mapToScene({}).x());
+
+        // Copy sits just beyond Reply and puts the message's text on the clipboard.
+        const auto copyInView = [secondContent, secondList]() -> QQuickItem * {
+            for (auto *row : secondContent->childItems()) {
+                auto *copy = item(row, "messageCopyButton", true);
+                if (!copy || row->property("modelData").toMap().value("text").toString().isEmpty())
+                    continue;
+                const auto area = copy->mapRectToItem(secondList, QRectF({}, copy->size()));
+                if (QRectF({}, secondList->size()).contains(area))
+                    return copy;
+            }
+            return nullptr;
+        };
+        QTRY_VERIFY(copyInView());
+        auto *copyButton = copyInView();
+        auto *copyRow = copyButton->parentItem();
+        const auto copiedText = copyRow->property("modelData").toMap().value("text").toString();
+        const auto *copyBubble = item(copyRow, "messageBubble", true);
+        const auto *copyReply = item(copyRow, "messageReplyButton", true);
+        QVERIFY(copyBubble);
+        if (copyRow->property("senderRight").toBool()) {
+            QVERIFY(copyButton->mapToScene({copyButton->width(), 0}).x() < copyBubble->mapToScene({}).x());
+            if (copyReply)
+                QVERIFY(copyButton->mapToScene({copyButton->width(), 0}).x() <= copyReply->mapToScene({}).x());
+        } else {
+            QVERIFY(copyButton->mapToScene({}).x() > copyBubble->mapToScene({copyBubble->width(), 0}).x());
+            if (copyReply)
+                QVERIFY(copyButton->mapToScene({}).x() >= copyReply->mapToScene({copyReply->width(), 0}).x());
+        }
+        QGuiApplication::clipboard()->clear();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          copyButton->mapToScene({copyButton->width() / 2, copyButton->height() / 2}).toPoint());
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), copiedText);
+        QVERIFY(copyButton->property("copied").toBool());
+        QCOMPARE(copyButton->opacity(), 1.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!copyButton->property("copied").toBool(), 3000);
 
         click(firstHeader);
         QTRY_COMPARE(backend.chatId(), QString(BlueBubblesFixture::chatId));

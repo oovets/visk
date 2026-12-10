@@ -507,6 +507,11 @@ void Backend::copyTelegramLoginCommand() const {
     QGuiApplication::clipboard()->setText(u'\'' + executable + QStringLiteral("' login"));
 }
 
+void Backend::copyText(const QString &text) const {
+    if (!text.isEmpty())
+        QGuiApplication::clipboard()->setText(text);
+}
+
 void Backend::disconnectTelegram() {
     const bool wasConfigured = configured();
     ++m_telegramGeneration;

@@ -155,6 +155,8 @@ On macOS, use **Command (⌘)** for shortcuts shown with **Ctrl**.
   writing field until you send the reply or close the quote. In the chat,
   replies show a short quote and who sent it. Reactions sit on the corner of
   the message they belong to, and your latest message shows when it was read.
+- Hover over a message and click the copy button beside **↩** to copy its text.
+  A check mark shows it was copied.
 - Type a standalone smiley such as `:-)`, `;)` or `<3` to turn it into an emoji.
   Press **Ctrl+Z** to keep the original text.
 - Click a link to open it in your browser. Click a photo to open it fullscreen,

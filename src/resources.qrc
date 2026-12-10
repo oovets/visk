@@ -5,6 +5,7 @@
         <file alias="SplitDivider.qml">SplitDivider.qml</file>
         <file alias="FloatingComposer.qml">FloatingComposer.qml</file>
         <file alias="GearIcon.qml">GearIcon.qml</file>
+        <file alias="CopyIcon.qml">CopyIcon.qml</file>
         <file alias="visk.svg">../share/visk.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>

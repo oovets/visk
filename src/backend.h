@@ -103,6 +103,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE bool send(const QString &text, const QString &replyTo = {});
     Q_INVOKABLE bool openLink(const QString &url) const;
+    Q_INVOKABLE void copyText(const QString &text) const;
     Q_INVOKABLE void retranslate();
     Q_INVOKABLE void markAllRead();
     // Takes a chat out of "Needs a reply" until a newer message arrives; kept between runs.
